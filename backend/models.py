@@ -183,6 +183,8 @@ class CandidateProfile(Base):
     has_internship: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     internship_description: Mapped[str] = mapped_column(Text, default="")
     certificates: Mapped[str] = mapped_column(Text, default="")
+    # "" = belirtilmedi, "none" = sertifikam/belgem yok, "has" = var (adları `certificates` alanında)
+    certificate_state: Mapped[str] = mapped_column(String(10), default="")
     programming_language_evidence: Mapped[str] = mapped_column(Text, default="")
     skills: Mapped[str] = mapped_column(Text, default="")
     notes: Mapped[str] = mapped_column(Text, default="")

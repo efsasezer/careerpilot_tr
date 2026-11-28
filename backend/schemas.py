@@ -89,6 +89,7 @@ class ProfileUpdate(BaseModel):
     has_internship: bool | None = None
     internship_description: str = ""
     certificates: str = ""
+    certificate_state: str = Field(default="", pattern="^(|none|has)$")
     programming_language_evidence: str = ""
     skills: str = ""
     notes: str = ""

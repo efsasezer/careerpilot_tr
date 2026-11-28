@@ -35,6 +35,8 @@ export interface Profile {
   has_internship: boolean | null;
   internship_description: string;
   certificates: string;
+  /** "" = belirtilmedi, "none" = sertifikam/belgem yok, "has" = var */
+  certificate_state: "" | "none" | "has";
   programming_language_evidence: string;
   skills: string;
   notes: string;

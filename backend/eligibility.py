@@ -891,7 +891,8 @@ def classify_public_job(job, candidate):
                 add("KPSS yılı", "not_met", f"KPSS sınav yılınız {own_year}; ilan {listed} sonucunu istiyor.", year_quote)
 
     if not academic:
-        _assess_other_requirements(candidate, description, mandatory, normalized_text, add, reference_date)
+        _assess_other_requirements(candidate, description, mandatory, normalized_text, add, reference_date,
+                                   position_norm=position_norm, position_specific=position_specific, title=title)
 
     # OCR ile okunan metin harf/sayı hatası içerebilir: otomatik karar verilmez.
     if _job_value(job, "ocr", False):
@@ -1006,7 +1007,76 @@ def _parse_month(value):
         return None
 
 
-def _assess_other_requirements(candidate, description, mandatory, normalized_text, add, reference_date=None):
+_GENERIC_DOCUMENTS = re.compile(
+    r"(?:mezuniyet|ogrenim|ogrenci|diploma|denklik|sonuc|kimlik|nufus|askerlik|terhis|saglik|adli sicil|ikamet\w*|hizmet|sgk|"
+    r"calisma|deneyim\w*|tecrube\w*|basvuru|surucu|yabanci dil|dil|yds|engelli\w*|cikis|yerlestirme|muafiyet|"
+    r"gecici mezuniyet|is)\s+(?:durum\w*\s+)?belge\w*|ehliyet\w*|yukarida\w*\s+belge\w*|istenen belge\w*|gerekli belge\w*"
+)
+# Belge adı ile "sahip olmak" yan yana olmalı: "…Dalgıç Belgesine sahip olmak", "…sertifikalarından birine sahip olmak".
+# "İlanda istenen sertifika ve belgelere … sahip olmak" gibi genel göndermeler ya da belge listeleri sayılmaz.
+_CERTIFICATE_REQUIRED = re.compile(
+    r"(?:sertifika\w*|brove\w*|belgesi\w*|belgelerine|belgelerinden|kimlik kart\w*)\s+(?:(?!ve\s|ile\s)\w+\s+){0,3}?(?:sahip ol|sahibi ol|haiz ol)"
+    r"|sertifika\w*\s+(?:\w+\s+){0,2}?(?:zorunlu|sarttir)"
+)
+_COLON_SCOPE = re.compile(r"((?:[a-z]+\s+){0,3}[a-z]+\s*(?:\([^)]{2,40}\))?)\s*:\s")
+_ENUM_ITEM = re.compile(r"^\(?[a-z]{1,2}\)\s")
+_ENUM_SPLIT = re.compile(r"(?:^|(?<=[\s;,:]))\(?([a-zçğıöşü])\)\s+")
+_SCOPE = re.compile(r"([a-z][a-z\s/-]{2,50}?)\s+(?:mesleki\s+)?(?:niteligi|unvani|pozisyonu|kadrosu|bransi)\s+icin\b")
+
+
+def certificate_requirements(mandatory, description="") -> list[dict]:
+    """Zorunlu sertifika / meslek belgesi şartları: dayanak metin, tek tek istenen belgeler ve (varsa) hangi niteliğe ait olduğu.
+
+    Diploma, KPSS sonuç belgesi, sürücü belgesi, dil belgesi gibi ayrıca değerlendirilen ya da herkesin
+    sunduğu belgeler sertifika sayılmaz. Maddeler ("(a) ...", "(b) ...") ayrı satırlarda olsa da birleştirilir.
+    """
+    blocks, seen = [], set()
+    for index, (sentence, normalized) in enumerate(mandatory):
+        cleaned = _GENERIC_DOCUMENTS.sub(" ", normalized)
+        required = _CERTIFICATE_REQUIRED.search(cleaned)
+        if not required:
+            continue
+        if "bilgisayar" in normalized and "bilgisayar dersi" in normalized:
+            continue  # "sertifika veya okulda bilgisayar dersi" seçeneği ayrıca değerlendirilir
+        parts, start = [sentence], index
+        while start > 0 and _ENUM_ITEM.match(mandatory[start][1]) and index - start < 10:
+            start -= 1
+            parts.insert(0, mandatory[start][0])
+        if start == index and index > 0 and re.search(r"(?:[:;]|olarak|asagidaki\w*)\s*$", mandatory[index - 1][1]) and _ENUM_SPLIT.search(sentence):
+            parts.insert(0, mandatory[index - 1][0])
+        quote = " ".join(" ".join(parts).split())
+        key = normalize_text(quote)
+        if key in seen or _is_preference(key):
+            continue
+        seen.add(key)
+        scope_match = _SCOPE.search(key[:260])
+        if scope_match is None:
+            # "Destek Personeli (Kaloriferci): … ustalık belgesine sahip olmak": şart, iki noktadan önceki kadroya aittir.
+            before = key[:key.find(required.group(0)[:20])] if required.group(0)[:20] in key else ""
+            colon = [match for match in _COLON_SCOPE.finditer(before) if re.search(
+                r"personel|memur|isci|tekniker|teknisyen|muhendis|uzman|gorevli|sofor|operator|usta|eleman|\)", match.group(1))]
+            scope_match = colon[-1] if colon else None
+        scope = re.sub(r"^[\d\s().\-]+", "", scope_match.group(1)).strip() if scope_match else ""
+        pieces = _ENUM_SPLIT.split(quote)
+        items = []
+        if len(pieces) >= 5:  # giriş + en az iki madde
+            for label, text in zip(pieces[1::2], pieces[2::2]):
+                text = re.split(r"\s+(?:belgelerine|belgelerinden|sertifikalarına|sertifikalarından|belge ve sertifikalarına)\b", text, maxsplit=1, flags=re.I)[0]
+                text = text.strip(" ,;.")
+                if text:
+                    items.append(f"({label}) {text}")
+        label = quote[scope_match.start(1):scope_match.end(1)] if scope_match and len(quote) == len(key) else scope
+        blocks.append({
+            "quote": quote, "normalized": normalized, "items": items, "scope": scope,
+            "scope_label": re.sub(r"^[\d\s().\-]+", "", label).strip() or scope,
+            "any_of": bool(re.search(r"en az bir|herhangi bir|birine sahip|veya", normalize_text(pieces[0]) if items else key)) and bool(
+                re.search(r"en az bir|herhangi bir|birine sahip", key)),
+        })
+    return blocks
+
+
+def _assess_other_requirements(candidate, description, mandatory, normalized_text, add, reference_date=None,
+                               position_norm="", position_specific=False, title=""):
     reference_date = reference_date or clock.today()
 
     def first(predicate):
@@ -1096,10 +1166,7 @@ def _assess_other_requirements(candidate, description, mandatory, normalized_tex
             add("Sürücü belgesi", "not_met", "İlan sürücü belgesi istiyor; profilinizde sürücü belgesi yok.", license_quote)
 
     # ---- Sertifika -------------------------------------------------------
-    cert_pairs = [
-        (sentence, n) for sentence, n in mandatory
-        if "sertifika" in n and re.search(r"zorunlu|sahip olmak|belgelemek|ibraz|en az birine", n)
-    ]
+    cert_pairs = [(sentence, n) for sentence, n in mandatory if "sertifika" in n and "bilgisayar" in n]
     # "Bilgisayar sertifikası VEYA okulda bilgisayar dersi görmüş olmak": iki seçenekten biri yeterlidir.
     computer_option = next(
         (pair for pair in cert_pairs if "bilgisayar" in pair[1] and "veya" in pair[1] and "bilgisayar dersi" in pair[1]), None,
@@ -1114,15 +1181,52 @@ def _assess_other_requirements(candidate, description, mandatory, normalized_tex
             add("Bilgisayar belgesi", "met", "Profilinizde bilgisayar sertifikası var.", computer_option[0])
         else:
             add("Bilgisayar belgesi", "unknown", "Bilgisayar sertifikası ya da okulda bilgisayar dersi görmüş olmak isteniyor; transkriptinizden doğrulayın.", computer_option[0])
-    if cert_pairs:
-        quote = cert_pairs[0][0]
-        owned = [normalize_text(c).strip() for c in re.split(r"[,;\n]", str(candidate.get("certificates") or "")) if c.strip()]
-        if not owned:
-            add("Sertifika", "unknown", "Zorunlu sertifika şartı var; profilde sertifika belirtilmemiş.", quote)
-        elif any(cert in n for cert in owned for _, n in cert_pairs):
-            add("Sertifika", "met", "Profildeki sertifika ilanın istediğiyle eşleşiyor.", quote)
+    used = {pair[1] for pair in cert_pairs} if computer_option else set()
+    state = str(candidate.get("certificate_state") or "")
+    owned = [normalize_text(c).strip() for c in re.split(r"[,;\n]", str(candidate.get("certificates") or "")) if len(c.strip()) >= 3]
+    if owned:
+        state = "has"
+    for block in certificate_requirements(mandatory, description):
+        if block["normalized"] in used:
+            continue
+        scope = block["scope"]
+        if scope and position_norm and scope in position_norm:
+            scope = ""  # bu kadro tam da o nitelik: şart doğrudan bağlar
+        elif scope and position_specific:
+            continue  # başka bir niteliğin/kadronun şartı
+        items = block["items"]
+        listed = "; ".join(items) if items else " ".join(block["quote"].split())[:300]
+        any_of = block["any_of"]
+        prefix = f"Yalnızca “{block['scope_label']}” niteliği için: " if scope else ""
+        missing = [item for item in items if not any(name in normalize_text(item) or normalize_text(item) in name for name in owned)]
+        if state == "has" and (not missing or (any_of and len(missing) < len(items)) or (not items and any(name in block["normalized"] for name in owned))):
+            add("Sertifika", "met", f"{prefix}Profildeki sertifika/belge ilanın istediğiyle eşleşiyor ({listed}).", block["quote"])
+        elif state == "has":
+            wanted = "; ".join(missing) if missing else listed
+            add("Sertifika", "unknown", (
+                f"{prefix}İlan şu belgeleri zorunlu tutuyor: {wanted}. Profilinizdeki sertifikalar arasında bu adla kayıt yok; "
+                "sahipseniz profilinize ekleyin, değilseniz bu şartı karşılamıyorsunuz."
+            ), block["quote"])
+        elif state == "none" and not scope and not position_specific and _multiple_positions(title, normalized_text):
+            add("Sertifika", "unknown", (
+                f"İlanın kadrolarından en az biri şu belgeleri zorunlu tutuyor: {listed}. Profilinizde “sertifikam / belgem yok” işaretli; "
+                "bu şartın hangi kadroya ait olduğu kadro tablosundan okunamadı, resmî ilandan doğrulayın."
+            ), block["quote"])
+        elif state == "none" and not scope:
+            add("Sertifika", "not_met", (
+                f"İlan {'şu belgelerden en az birini' if any_of else 'şu belgeleri'} zorunlu tutuyor: {listed}. "
+                "Profilinizde “sertifikam / belgem yok” işaretli."
+            ), block["quote"])
+        elif state == "none":
+            add("Sertifika", "unknown", (
+                f"{prefix}{listed} zorunlu. Profilinizde “sertifikam / belgem yok” işaretli; bu niteliğe uygun değilsiniz. "
+                "İlanın başka nitelikleri varsa onlar için ayrıca doğrulayın."
+            ), block["quote"])
         else:
-            add("Sertifika", "unknown", "Zorunlu sertifika şartı var; profildeki sertifikalarla eşleşme resmî ilandan doğrulanmalı.", quote)
+            add("Sertifika", "unknown", (
+                f"{prefix}Zorunlu belge/sertifika şartı var: {listed}. Profilde sertifika durumu belirtilmemiş "
+                "(Profil > Sertifikalar: sahip olduklarınızı yazın ya da “sertifikam yok” seçin)."
+            ), block["quote"])
 
     # ---- Programlama dili belgeleme --------------------------------------
     if re.search(r"programlama dillerinden en az (?:iki|ikisini|2)", normalized_text):
@@ -1273,6 +1377,8 @@ def build_candidate_profile(stored_profile=None):
         "has_internship": _blank_to_none(get("has_internship")),
         "internship_description": get("internship_description") or "",
         "certificates": _blank_to_none(get("certificates")),
+        # "" = belirtilmedi, "none" = sertifikam yok, "has" = var (adları `certificates` alanında)
+        "certificate_state": get("certificate_state") or "",
         "programming_language_evidence": _blank_to_none(get("programming_language_evidence")),
         "skills": get("skills") or "",
     }

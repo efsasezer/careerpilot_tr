@@ -263,3 +263,113 @@ def test_rank_rule_in_the_listing_binds_only_that_rank():
     assert classify_public_job(lecturer, BACHELOR)["category"] == "UYGUN DEĞİL"
     text = rule
     assert graduate_requirement([(text, normalize_text(text))], "arastirma gorevlisi")[0] is None
+
+
+# ---------------------------------------------------------------------------
+# Madde 3 — Zorunlu sertifika / meslek belgesi şartı
+# ---------------------------------------------------------------------------
+
+# Kullanıcının ilandan aktardığı cümle (madde işaretleri resmî ilandaki gibi ayrı satırlarda).
+FROGMAN = (
+    "(6) Kurbağa adam mesleki niteliği için; Tablo-2 ve Tablo-3'de belirtilen lisans veya ön lisans bölümlerinden mezun "
+    "olanlardan belirlenen temel esaslara (KPSS taban puanını almış olmak) ilave olarak;\n"
+    "(a) Birinci Sınıf Dalgıç Belgesi,\n(b) TSSF(CMAS) 3 Yıldız Dalıcı Belgesi,\n"
+    "(c) En az 200 saat kayıtlı ve onaylı dalış kaydı (Okul/Liman Başkanlığı onaylı) belgelerine sahip olmaları ve bu belgeleri "
+    "Personel Temin Sistemi üzerinden başvuru esnasında yüklemeleri gerekmektedir."
+)
+
+
+def _profile(**extra):
+    return build_candidate_profile({"degree": "Lisans", "department": "Bilgisayar Mühendisliği", "kpss_scores": {"P3": 85}, **extra})
+
+
+def _certificate(result):
+    return next((item for item in result["requirements"] if item["name"] == "Sertifika" and item["status"] != "not_required"), None)
+
+
+def _frogman_job(**extra):
+    return {"title": "Devlet Memuru Alımı — Kurbağa Adam", "position": "Kurbağa Adam", "description": FILL + FROGMAN, **extra}
+
+
+def test_frogman_listing_is_not_eligible_without_certificates_and_names_each_missing_document():
+    result = classify_public_job(_frogman_job(), _profile(certificate_state="none"))
+    certificate = _certificate(result)
+    assert result["category"] == "UYGUN DEĞİL" and certificate["status"] == "not_met"
+    for wanted in ("(a) Birinci Sınıf Dalgıç Belgesi", "(b) TSSF(CMAS) 3 Yıldız Dalıcı Belgesi", "(c) En az 200 saat kayıtlı ve onaylı dalış kaydı"):
+        assert wanted in certificate["detail"]
+    assert "Dalgıç Belgesi" in certificate["evidence"]
+
+
+def test_frogman_listing_needs_verification_when_the_profile_says_nothing_about_certificates():
+    result = classify_public_job(_frogman_job(), _profile())
+    assert result["category"] == "POTANSİYEL OLARAK UYGUN"
+    assert _certificate(result)["status"] == "unknown" and "Dalgıç Belgesi" in _certificate(result)["detail"]
+
+
+def test_frogman_conditions_are_judged_separately():
+    result = classify_public_job(_frogman_job(), _profile(certificate_state="none"))
+    names = {item["name"]: item["status"] for item in result["requirements"]}
+    assert names["Sertifika"] == "not_met"
+    assert "Eğitim" in names and names["Eğitim"] != "met"  # bölüm tabloda: sertifika şartıyla karışmaz, ayrıca doğrulanır
+    assert "KPSS" in names  # taban puan ayrı bir şart olarak görünür
+
+
+def test_owned_certificates_are_matched_by_name():
+    owned = _profile(certificates="Birinci Sınıf Dalgıç Belgesi, TSSF(CMAS) 3 Yıldız Dalıcı Belgesi, En az 200 saat kayıtlı ve onaylı dalış kaydı")
+    assert _certificate(classify_public_job(_frogman_job(), owned))["status"] == "met"
+    partial = _profile(certificates="Birinci Sınıf Dalgıç Belgesi")
+    certificate = _certificate(classify_public_job(_frogman_job(), partial))
+    assert certificate["status"] == "unknown" and "(b) TSSF" in certificate["detail"] and "(a) Birinci" not in certificate["detail"]
+
+
+def test_certificate_of_another_qualification_does_not_bind_this_position_or_the_whole_listing():
+    other_row = _frogman_job(title="Devlet Memuru Alımı — Büro Memuru", position="Büro Memuru", position_specific=True,
+                             education_requirement="Herhangi bir lisans programından mezun olmak.")
+    assert _certificate(classify_public_job(other_row, _profile(certificate_state="none"))) is None
+    whole = {"title": "Devlet Memuru Alım İlanı", "position": "Devlet Memuru Alım İlanı", "description": FILL + FROGMAN}
+    certificate = _certificate(classify_public_job(whole, _profile(certificate_state="none")))
+    assert certificate["status"] == "unknown" and "Yalnızca" in certificate["detail"]
+
+
+def test_preferred_certificates_and_ordinary_documents_are_not_mandatory_certificates():
+    for sentence in (
+        "Ağ güvenliği sertifikasına sahip olmak tercih sebebidir.",
+        "Proje yönetimi sertifikası olanlara ek puan verilir.",
+        "Mezuniyet belgesine sahip olmak.",
+        "KPSS sonuç belgesine sahip olmak.",
+        "Adayların öğrenim belgesi ile kimlik belgesini ibraz etmeleri zorunludur.",
+    ):
+        job = {"title": "Memur Alımı", "position": "Memur", "description": FILL + "Herhangi bir lisans programından mezun olmak. " + sentence}
+        assert _certificate(classify_public_job(job, _profile(certificate_state="none"))) is None, sentence
+
+
+def test_other_certificate_kinds_driver_licence_language_and_computer():
+    base = FILL + "Herhangi bir lisans programından mezun olmak. "
+    security = {"title": "Koruma ve Güvenlik Görevlisi Alımı", "position": "Koruma ve Güvenlik Görevlisi",
+                "description": base + "Özel güvenlik görevlisi kimlik kartına sahip olmak."}
+    assert _certificate(classify_public_job(security, _profile(certificate_state="none")))["status"] == "not_met"
+    assert _certificate(classify_public_job(security, _profile()))["status"] == "unknown"
+    assert _certificate(classify_public_job(security, _profile(certificates="Özel güvenlik görevlisi kimlik kartı")))["status"] == "met"
+
+    driver = {"title": "Şoför Alımı", "position": "Şoför", "description": base + "B sınıfı sürücü belgesine sahip olmak zorunludur."}
+    licence = lambda value: next(i for i in classify_public_job(driver, _profile(driver_license=value, certificate_state="none"))["requirements"] if i["name"] == "Sürücü belgesi")
+    assert (licence(False)["status"], licence(True)["status"], licence(None)["status"]) == ("not_met", "met", "unknown")
+    assert _certificate(classify_public_job(driver, _profile(certificate_state="none"))) is None  # ehliyet ayrı şart
+
+    language = {"title": "Uzman Alımı", "position": "Uzman", "description": base + "YDS'den en az 70 puan almış olmak."}
+    yds = lambda score: next(i for i in classify_public_job(language, _profile(yds_score=score))["requirements"] if i["name"] == "YDS")
+    assert (yds(60)["status"], yds(80)["status"], yds(None)["status"]) == ("not_met", "met", "unknown")
+
+    computer = {"title": "Büro Personeli Alımı", "position": "Büro Personeli",
+                "description": base + "MEB onaylı bilgisayar işletmeni sertifikasına sahip olmak veya okulda bilgisayar dersi görmüş olmak."}
+    result = classify_public_job(computer, _profile(certificate_state="none"))
+    assert any(item["name"] == "Bilgisayar belgesi" and item["status"] == "met" for item in result["requirements"])
+    assert _certificate(result) is None
+
+
+def test_certificate_state_is_saved_with_the_profile(client):
+    profile = client.get("/profile").json()
+    assert profile["certificate_state"] == ""
+    saved = client.put("/profile", json={**profile, "certificate_state": "none"}).json()
+    assert saved["certificate_state"] == "none"
+    assert client.put("/profile", json={**profile, "certificate_state": "bilinmiyor"}).status_code == 422
