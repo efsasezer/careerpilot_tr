@@ -251,6 +251,8 @@ class UserJobState(Base):
     notes: Mapped[str] = mapped_column(Text, default="")
     # True ise bu ilan için hatırlatma ve bildirim üretilmez.
     muted: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Kullanıcının bu ilanın sonucuna baktığını işaretlediği an ("sonuç tarihi geçti" uyarısını kapatır).
+    result_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime)
 
     def __init__(self, **values):
@@ -430,7 +432,18 @@ class AccountApplication(Base):
     fingerprint: Mapped[str] = mapped_column(String(64))
     title: Mapped[str] = mapped_column(String(500), default="")
     organization: Mapped[str] = mapped_column(String(300), default="")
+    unit: Mapped[str] = mapped_column(String(300), default="")
+    position: Mapped[str] = mapped_column(String(500), default="")
     status: Mapped[str] = mapped_column(String(200), default="")
+    status_detail: Mapped[str] = mapped_column(Text, default="")
+    # Son değişiklikten önceki durum/sonuç; boşsa kayıt ilk kez aktarılmıştır.
+    previous_status: Mapped[str] = mapped_column(String(200), default="")
+    previous_result: Mapped[str] = mapped_column(String(300), default="")
+    # Durumun/sonucun değiştiğinin (ya da kaydın ilk kez görüldüğünün) fark edildiği an.
+    changed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Kullanıcının bu değişikliği gördüğünü işaretlediği an; boşsa uygulama açılışında öne çıkarılır.
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    source: Mapped[str] = mapped_column(String(10), default="browser")  # browser | paste
     applied_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     exam_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     exam_time: Mapped[str] = mapped_column(String(5), default="")

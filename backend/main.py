@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
-from . import auth, config, kk_account, results, ylsy
+from . import alerts, auth, config, kk_account, results, ylsy
 from .database import IS_SQLITE, Base, SessionLocal, engine, get_db, storage_status
 from .document_sync import sync_jobs_documents
 from .eligibility import detect_application_status, detect_recruitment_method, parse_kpss_scores
@@ -1318,3 +1318,48 @@ def set_account_match(record_id: int, payload: _AccountMatch, db: Session = Depe
     row.match_status = "confirmed" if payload.job_id else "unmatched"
     db.commit()
     return {"id": row.id, "job_id": row.job_id, "match_status": row.match_status}
+
+
+class _AccountPaste(BaseModel):
+    section: str = Field(default="applications", pattern="^(applications|cancelled|exams)$")
+    text: str = Field(min_length=3, max_length=200_000)
+
+
+@app.post("/account/kariyer-kapisi/paste")
+def account_paste(payload: _AccountPaste, db: Session = Depends(get_db)):
+    """Tarayıcı aktarımı çalışmadığında: kullanıcının Kariyer Kapısı tablosundan kopyaladığı satırları aktarır."""
+    summary = kk_account.import_pasted(db, payload.section, payload.text)
+    if not summary.get("stored"):
+        raise HTTPException(status_code=422, detail=summary["sections"][payload.section]["detail"])
+    return summary
+
+
+@app.post("/account/applications/acknowledge")
+def acknowledge_account_changes(record_id: int | None = None, db: Session = Depends(get_db)):
+    """Durumu değişen (ya da ilk kez aktarılan) başvuruyu "gördüm" olarak işaretler; `record_id` yoksa hepsini."""
+    return {"acknowledged": kk_account.acknowledge(db, record_id)}
+
+
+# ============================================================
+# AÇILIŞ UYARILARI
+# ============================================================
+
+@app.post("/jobs/{job_id}/result-seen")
+def mark_result_seen(job_id: int, seen: bool = True, db: Session = Depends(get_db)):
+    """"Sonuç tarihi geçti, kontrol et" uyarısını kapatır (ya da geri açar). Takip işaretlerine dokunmaz."""
+    _public_job(db, job_id)
+    state = db.get(UserJobState, job_id)
+    if state is None:
+        state = UserJobState(job_id=job_id, notes="", muted=False, updated_at=clock.now())
+        db.add(state)
+    state.result_seen_at = clock.now() if seen else None
+    state.updated_at = clock.now()
+    db.commit()
+    invalidate_cache()
+    return {"id": job_id, "result_seen": seen}
+
+
+@app.get("/alerts")
+def list_alerts(db: Session = Depends(get_db)):
+    """Uygulama açıldığında en üstte gösterilecek uyarılar (başvurulan ilanlar ve hesap kayıtları)."""
+    return {"alerts": alerts.build_alerts(db)}

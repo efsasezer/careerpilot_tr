@@ -20,7 +20,7 @@ from .eligibility import (
     normalize_text,
 )
 from .models import (
-    CandidateProfile, DocumentPosition, Job, JobDocument, JobDocumentScan, JobEvent,
+    CandidateProfile, DocumentPosition, Job, JobDocument, JobDocumentScan, JobEvent, SourceListing,
     UserJobState, UserVerification, tracking_of,
 )
 from .sync import _role_words, organization_key
@@ -359,6 +359,32 @@ def _duplicate_groups(jobs: list[Job]) -> tuple[set[int], dict[int, list[Job]]]:
     return hidden, copies
 
 
+def reading_problem(error: str, *, scanned: bool = False) -> str:
+    """Okuma hatasını kullanıcıya gösterilecek nedene çevirir (ham hata iletisi yerine)."""
+    text = normalize_text(error or "")
+    if "tercih kilavuzu" in text:
+        return "ÖSYM tercih kılavuzu: binlerce kadro satırı otomatik okunmuyor; kadro ve nitelik kodlarına kılavuzdan bakın"
+    if "kaynak listesinde gorunmuyor" in text:
+        return "İlan kaynaktan kaldırılmış; yeniden okunamıyor"
+    if scanned or "taranmis" in text or "ocr" in text:
+        return "Taranmış (görüntü) PDF: metin içermiyor, OCR ile de okunamadı"
+    if any(word in text for word in ("timeout", "timed out", "zaman asimi", "max retries", "connection", "baglanti")):
+        return "Belge/sayfa indirilemedi (kaynak yanıt vermedi)"
+    if "ssl" in text or "certificate" in text or "sertifika" in text:
+        return "Belge indirilemedi (kaynağın sertifika zinciri doğrulanamadı)"
+    if "403" in text or "erisim" in text or "reddet" in text:
+        return "Kaynak erişimi reddetti"
+    if "ayristirilabilir" in text or "metin yok" in text or "metni bulunamadi" in text:
+        return "Sayfada okunabilir metin yok (içerik ek belgede ya da sayfa sonradan yükleniyor)"
+    if "404" in text or "bulunamadi" in text:
+        return "Belge kaynakta artık yok (bağlantı kırık)"
+    if "100 sayfa" in text or "boyut" in text or "buyuk" in text:
+        return "Belge otomatik okuma sınırını aşıyor"
+    if "basarisiz" in text or "ayristir" in text or "bozuk" in text:
+        return "Dosya açılamadı (bozuk ya da desteklenmeyen biçim)"
+    return "Otomatik okunamadı" + (f" ({' '.join(str(error).split())[:120]})" if error else "")
+
+
 SOURCE_PRIORITY = ("Kariyer Kapısı",)  # başvurunun yapıldığı kaynak listede önce gösterilir
 
 
@@ -518,6 +544,18 @@ def _build_matches(db: Session, *, full: bool, today: date, cache_key, stored_pr
         ).all():
             positions_by_document.setdefault(row.document_id, []).append(row)
 
+    listing_problems: dict[int, tuple[str, str]] = {}
+    if job_ids:
+        for row in db.execute(
+            select(SourceListing.job_id, SourceListing.status, SourceListing.raw_payload)
+            .where(SourceListing.job_id.in_(job_ids), SourceListing.status.in_(("detail_failed", "unreadable")))
+        ).all():
+            try:
+                error = json.loads(row.raw_payload or "{}").get("error", "")
+            except (ValueError, AttributeError):
+                error = ""
+            listing_problems[row.job_id] = (row.status, error)
+
     hidden, copies = _duplicate_groups(jobs)
     if only_job_ids is not None:
         hidden = set()
@@ -566,6 +604,17 @@ def _build_matches(db: Session, *, full: bool, today: date, cache_key, stored_pr
         ocr_scores = [d.ocr_confidence for d in job_documents if d.ocr_confidence is not None]
         reference_date = job.application_deadline or job.application_start or today
         unread_documents = [d for d in job_documents if d.status in ("unavailable", "unreadable", "partially_read")]
+        parse_reasons = [
+            f"{d.title or 'Ek belge'}: {reading_problem(d.error, scanned=d.status == 'unreadable')}"
+            if d.status != "partially_read" else f"{d.title or 'Ek belge'}: yalnızca bir bölümü okunabildi"
+            for d in unread_documents
+        ]
+        if job.id in listing_problems and len((job.description or "").strip()) < 250:
+            status_code, error = listing_problems[job.id]
+            parse_reasons.insert(0, "İlan ayrıntısı: " + reading_problem(error, scanned=status_code == "unreadable"))
+        manual_links = [
+            {"label": d.title or "Ek belge", "url": d.document_url} for d in unread_documents if d.document_url
+        ]
         for position in decompose_job_positions(job, job_documents, positions_by_document):
             # Birincil kayıtta eksik olan tarih/şehir bilgisi diğer kaynaktaki kopyadan tamamlanır.
             for field in ("application_deadline", "application_start", "city"):
@@ -573,6 +622,7 @@ def _build_matches(db: Session, *, full: bool, today: date, cache_key, stored_pr
                     position[field] = next((getattr(other, field) for other in duplicates if getattr(other, field)), None)
             position["reference_date"] = position["application_deadline"] or reference_date
             position["ocr"] = bool(ocr_scores)
+            position["unread_documents"] = len(unread_documents)
             match = classify_public_job(position, profile)
             record = job_verifications.get(position["sub_id"]) or job_verifications.get("")
             effective = DECISION_CATEGORY[record.decision] if record else match["category"]
@@ -637,6 +687,13 @@ def _build_matches(db: Session, *, full: bool, today: date, cache_key, stored_pr
                     else "listing_only" if match["data_quality"] == "listing_only"
                     else "partial" if unread_documents else "read"
                 ),
+                # Okuma durumu: failed = ilan metni okunamadı; partial = ek belge(ler) okunamadı; ocr = OCR ile okundu.
+                "parse_status": (
+                    "failed" if match["data_quality"] == "listing_only"
+                    else "ocr" if ocr_scores else "partial" if unread_documents else "ok"
+                ),
+                "parse_reasons": parse_reasons if (unread_documents or match["data_quality"] == "listing_only") else [],
+                "manual_links": manual_links,
                 "review_required": (
                     (record is None and (match["category"] == "POTANSİYEL OLARAK UYGUN" or match["data_quality"] == "listing_only"))
                     or bool(job.cancellation_notice and not cancelled)

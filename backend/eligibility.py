@@ -901,6 +901,14 @@ def classify_public_job(job, candidate):
             "Şartları resmî PDF'ten kontrol edip elle doğrulayın."
         ))
 
+    # Ek belgelerinden biri okunamadıysa şartların bir kısmı görülmemiş olabilir: "uygun" denmez.
+    unread = int(_job_value(job, "unread_documents", 0) or 0)
+    if unread and not mismatches:
+        add("Belge okuma", "unknown", (
+            f"İlanın {unread} eki otomatik okunamadı; şartların bir bölümü o belgelerde olabilir. "
+            "Ekleri “Kaynaklar ve belgeler” bölümünden açıp elle kontrol edin."
+        ))
+
     # İlan metni okunduysa, aranmayan yaygın şartlar "aranmıyor" olarak ayrıca gösterilir
     # (okunamayan bilgiyle karıştırılmaması için).
     if has_detail and not academic:

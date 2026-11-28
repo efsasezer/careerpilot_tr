@@ -82,6 +82,7 @@ export default function App() {
           <Route path="/saved" element={<JobsPage mode="saved" key="saved" />} />
           <Route path="/applied" element={<JobsPage mode="applied" key="applied" />} />
           <Route path="/hidden" element={<JobsPage mode="hidden" key="hidden" />} />
+          <Route path="/unreadable" element={<JobsPage mode="unreadable" key="unreadable" />} />
           <Route path="/calendar" element={<CalendarPage />} />
           <Route path="/ylsy" element={<YlsyPage />} />
           <Route path="/kariyer-kapisi" element={<AccountPage />} />

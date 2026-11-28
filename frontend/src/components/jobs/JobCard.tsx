@@ -44,6 +44,9 @@ export function JobCard({ group, onDecision }: { group: JobGroup; onDecision?: (
         <h3>{multiple ? group.title : job.position}</h3>
         <p className="job-card-org"><Building2 size={15} aria-hidden /> {group.organization}</p>
         <p className="job-card-reason">{reason}</p>
+        {job.parse_reasons.length > 0 && (
+          <p className="job-card-reason job-card-problem">Okunamadı: {job.parse_reasons.slice(0, 2).join(" · ")}{job.parse_reasons.length > 2 ? ` (+${job.parse_reasons.length - 2})` : ""}</p>
+        )}
         {verified && (
           <p className="job-card-decision">
             Sistem: {CATEGORY_LABEL[job.system_category]} · Siz: {DECISION_LABEL[verified.decision]}

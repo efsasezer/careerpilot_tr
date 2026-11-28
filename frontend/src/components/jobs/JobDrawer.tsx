@@ -77,7 +77,7 @@ function DrawerBody({ job }: { job: JobDetail }) {
     if (!tracking.isPending) setFlags({ saved: job.saved, applied: job.applied, hidden: job.hidden, stage: job.stage });
   }, [job.saved, job.applied, job.hidden, job.stage, tracking.isPending]);
   const stale = positions.find((item) => item.verification?.stale)?.verification ?? null;
-  const needsManual = selected.data_status === "listing_only" || selected.data_status === "ocr";
+  const needsManual = selected.data_status === "listing_only" || selected.data_status === "ocr" || selected.parse_status !== "ok";
   const hasResultDate = job.events.some((event) => event.kind === "result");
 
   useEffect(() => () => { if (pdfUrl) URL.revokeObjectURL(pdfUrl); }, [pdfUrl]);
@@ -228,6 +228,16 @@ function DrawerBody({ job }: { job: JobDetail }) {
       {(needsManual || job.has_pdf || job.description || job.source_url) && (
         <section className="drawer-section" ref={previewRef}>
           <h3>Resmî belge ve ilan metni</h3>
+          {selected.parse_reasons.length > 0 && (
+            <div className="notice notice-warn">
+              <strong>{selected.parse_status === "failed" ? "Ayrıştırılamadı – elle kontrol gerekli" : "Yarım okundu – ekleri elle kontrol et"}</strong>
+              <ul className="plain-list">{selected.parse_reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+              <p>Nasıl bakarım: aşağıdaki bağlantıdan belgeyi açın, şartları okuyun ve yukarıdaki “Uygun / Potansiyel uygun / Uygun değil” düğmeleriyle kararınızı verin. Bu ilan otomatik olarak “Uygun” gösterilmez.</p>
+              {selected.manual_links.length > 0 && (
+                <ul className="link-list">{selected.manual_links.map((link) => <li key={link.url}><a href={link.url} target="_blank" rel="noreferrer">{link.label} <ExternalLink size={13} /></a></li>)}</ul>
+              )}
+            </div>
+          )}
           {selected.data_status === "listing_only" && <p className="notice notice-warn">İlan metni otomatik okunamadı (taranmış PDF olabilir). Tahminle karar verilmedi; PDF'i açıp yukarıdan elle doğrulayın.</p>}
           {selected.data_status === "ocr" && <p className="notice notice-warn">Bu ilan taranmış PDF'ten OCR ile okundu (güven %{Math.round((selected.ocr_confidence ?? 0) * 100)}). Harf ve sayılar hatalı olabilir; PDF ile karşılaştırıp elle doğrulayın.</p>}
           <div className="button-row">

@@ -736,6 +736,16 @@ def run_sync(db: Session, *, registry: dict | None = None, on_progress=None, sca
 
     from .matching import invalidate_cache
 
+    if scan_documents and registry:
+        try:
+            document_retry = retry_unavailable_documents(db, next(iter(registry.values())))
+            db.commit()
+        except Exception:  # yeniden deneme hatası taramayı bozmaz
+            db.rollback()
+            logger.exception("Document retry failed")
+            document_retry = None
+    else:
+        document_retry = None
     backfill_application_dates(db)
     refresh_all_events(db)
     invalidate_cache()
@@ -761,10 +771,52 @@ def run_sync(db: Session, *, registry: dict | None = None, on_progress=None, sca
         "success": all(report["status"] == "ok" for report in results.values()),
         "results": results,
         "document_scan": document_scan,
+        "document_retry": document_retry,
         "result_check": result_check,
         "announcement_check": announcement_check,
         "notifications": notifications,
     }
+
+
+MAX_DOCUMENT_RETRIES = 30
+
+
+def retry_unavailable_documents(db: Session, reader, *, limit: int = MAX_DOCUMENT_RETRIES, now: datetime | None = None) -> dict:
+    """Daha önce indirilemeyen ek belgeleri, ilan artık kaynağın listesinde görünmese de yeniden dener.
+
+    Liste taraması yalnızca kaynağın güncel sayfasındaki ilanların eklerini yeniden okur; eski bir duyurunun
+    indirilemeyen eki (ör. geçici sertifika/bağlantı sorunu) sonsuza dek "okunamadı" kalıyordu. Burada belgenin
+    kayıtlı resmî adresi doğrudan yeniden indirilir. Günde en çok bir kez, tarama başına sınırlı sayıda denenir.
+    """
+    from .documents import fetch_url
+
+    now = now or clock.now()
+    today = clock.today()
+    report = {"tried": 0, "read": 0, "failed": 0}
+    candidates = db.execute(
+        select(JobDocument, Job).join(Job, Job.id == JobDocument.job_id)
+        .where(JobDocument.status == "unavailable", JobDocument.checked_at < now - timedelta(hours=20), Job.archived_reason == "")
+        .order_by(JobDocument.checked_at)
+    ).all()
+    for record, job in candidates:
+        if report["tried"] >= limit:
+            break
+        if "tercih kılavuzu" in (record.error or "").casefold() or not record.document_url.startswith("http"):
+            continue  # bilerek ayrıştırılmayan kılavuzlar
+        if job.application_deadline is not None and job.application_deadline < today:
+            continue  # süresi geçen ilanın eki için ağ isteği yapılmaz
+        report["tried"] += 1
+        try:
+            fetched = fetch_url(record.document_url)
+            detail = reader.document_detail(record.document_url, fetched["body"], fetched.get("content_type", ""), record.title or "Ek belge")
+            _store_document(db, job, detail["document"], now)
+            report["read"] += 1
+        except Exception as error:
+            record.checked_at = now
+            record.error = f"Resmî belge alınamadı: {str(error)[:300]}"
+            report["failed"] += 1
+        db.flush()
+    return report
 
 
 def _move_user_data(db: Session, source_id: int, target_id: int) -> None:

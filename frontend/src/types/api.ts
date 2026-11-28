@@ -122,6 +122,10 @@ export interface MatchedPosition {
   out_of_preference: boolean;
   ocr_confidence: number | null;
   data_status: "read" | "partial" | "listing_only" | "ocr";
+  /** failed: ilan metni okunamadı · partial: ek belge okunamadı · ocr: OCR ile okundu */
+  parse_status: "ok" | "partial" | "failed" | "ocr";
+  parse_reasons: string[];
+  manual_links: Array<{ label: string; url: string }>;
   review_required: boolean;
   cancellation_notice: string;
   basis: { document_title: string; document_url: string; table_row: number } | null;

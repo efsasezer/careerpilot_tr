@@ -10,7 +10,7 @@ import { CATEGORY_LABEL, groupByJob, sortGroups, type JobGroup, DECISION_CATEGOR
 
 const CATEGORIES: MatchCategory[] = ["UYGUN", "POTANSİYEL OLARAK UYGUN", "UYGUN DEĞİL"];
 const PAGE_SIZE = 30;
-type Mode = "all" | "tracked" | "saved" | "applied" | "hidden";
+type Mode = "all" | "tracked" | "saved" | "applied" | "hidden" | "unreadable";
 
 const MODES: Record<Mode, { title: string; description: string; empty: string; keep: (job: MatchedPosition) => boolean }> = {
   all: {
@@ -28,6 +28,10 @@ const MODES: Record<Mode, { title: string; description: string; empty: string; k
   applied: {
     title: "Başvurduklarım", description: "Başvurduğunuz ilanlar ve sonuç durumları. Sınav ve sonuç tarihleri takvimde öne çıkar.",
     empty: "Başvurduğunuz ilan yok", keep: (job) => job.applied,
+  },
+  unreadable: {
+    title: "Okunamayan ilanlar", description: "Metni ya da ekleri otomatik okunamayan ilanlar. Bunlar hiçbir zaman “Uygun” gösterilmez; her birinin nedeni ve elle bakacağınız bağlantı kartta yazar.",
+    empty: "Okunamayan ilan yok", keep: (job) => !job.hidden && job.parse_status !== "ok",
   },
   hidden: {
     title: "İlgilenmediklerim", description: "“İlgilenmiyorum” dediğiniz ilanlar. Genel listede görünmezler; buradan geri alabilirsiniz.",

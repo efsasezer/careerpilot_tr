@@ -478,3 +478,6 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 
 .link-list-primary a { font-weight: 650; }
 .link-list-primary span { color: var(--accent); font-weight: 600; }
+
+.job-card-problem { color: var(--warn, #9a6700); }
+.plain-list { margin: 6px 0 6px 18px; }
