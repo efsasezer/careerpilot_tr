@@ -112,6 +112,7 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
     result, seen = [], {}
     for document, row in rows:
         title = row.position_title or row.education_requirement or "Kadro satırı"
+        conditions = row_conditions(row)
         key = normalize_text("|".join((
             title, row.education_requirement, row.quota, row.kpss_score_type, str(row.kpss_min_score), row.city,
         )))
@@ -130,7 +131,8 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
             "qualification_codes": row.qualification_codes or job.qualification_codes or "",
             # Satırın kendi şartları + bütün pozisyonlar için ortak şartlar; diğer satırların
             # bölümleri bu pozisyona karışmasın diye ilanın tam metni eklenmez.
-            "description": "\n".join(filter(None, (shared_text, row.requirements_text))),
+            "description": "\n".join(filter(None, (shared_text, row.requirements_text, conditions))),
+            "row_conditions": conditions,
             "position_specific": bool(row.education_requirement),
             "source_document_id": document.id,
             "basis": {"document_title": document.title or "Resmî ilan metni", "document_url": document.document_url, "table_row": row.row_index},
@@ -138,6 +140,31 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
             "written_exam_invite_count": row.written_exam_invite_count,
         })
     return result
+
+
+_CONDITION_CELL = re.compile(
+    r"mezun|lisans|doktora|olmak|sahip|belge|sertifika|deneyim|tecrube|yapmis|yapiyor|almis|bilmek|sart"
+)
+
+
+def row_conditions(row: DocumentPosition) -> str:
+    """Kadro satırının tabloda yazan ama bölüm sütununa girmeyen şart hücreleri ("Açıklama", "Özel şartlar").
+
+    Akademik ilan tablolarında lisansüstü şartı bu sütunda yazar; okunmazsa satır yalnızca bölüm adıyla
+    değerlendirilir ve yüksek lisans şartı görülmez.
+    """
+    try:
+        cells = json.loads(row.raw_cells or "{}")
+    except ValueError:
+        return ""
+    known = normalize_text(" ".join((row.requirements_text or "", row.position_title or "", row.city or "")))
+    extra = []
+    for _, value in sorted(cells.items(), key=lambda item: int(item[0]) if str(item[0]).isdigit() else 0):
+        text = " ".join(str(value or "").split())
+        normalized = normalize_text(text)
+        if len(text) >= 25 and _CONDITION_CELL.search(normalized) and normalized not in known:
+            extra.append(text)
+    return " ".join(extra)
 
 
 def _iso(value) -> str | None:

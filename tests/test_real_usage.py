@@ -147,3 +147,119 @@ def test_old_single_value_states_are_converted_without_loss(tmp_path):
     ]
     assert [rows[i].notes for i in range(1, 8)] == [f"not {i}" for i in range(1, 8)]
     assert migrate(old)["changed"] is False  # ikinci çalıştırma hiçbir şeyi değiştirmez
+
+
+# ---------------------------------------------------------------------------
+# Madde 2 — Öğrenim düzeyi (yüksek lisans / doktora şartı)
+# ---------------------------------------------------------------------------
+
+from backend.eligibility import build_candidate_profile, classify_public_job, graduate_requirement, normalize_text  # noqa: E402
+
+BACHELOR = build_candidate_profile({"degree": "Lisans", "department": "Bilgisayar Mühendisliği", "kpss_scores": {"P3": 85}})
+MASTER = build_candidate_profile({"degree": "Yüksek Lisans", "department": "Bilgisayar Mühendisliği", "kpss_scores": {"P3": 85}})
+FILL = "Başvurular elektronik ortamda alınacaktır. Sınav tarihi ayrıca duyurulacaktır. " * 4
+
+
+def _education(result):
+    return next(item for item in result["requirements"] if item["name"] == "Eğitim")
+
+
+def _graduate(text):
+    return graduate_requirement([(text, normalize_text(text))])[0]
+
+
+@pytest.mark.parametrize("text, level", [
+    ("Bilgisayar Mühendisliği lisans mezunu olup aynı alanda tezli yüksek lisans yapmış olmak.", 4),
+    ("Alanında yüksek lisans veya doktora yapıyor olmak.", 4),
+    ("Fen Fakültelerinin herhangi bir bölümünden lisans ve yüksek lisans mezunu olmak.", 4),
+    ("İlgili alanda doktora eğitimini tamamlamış olmak.", 5),
+    ("Bilgisayar Mühendisliği alanında lisansüstü eğitim yapıyor olmak.", 4),
+    ("En az tezli yüksek lisans derecesine sahip olmak.", 4),
+    # zorunlu olmayanlar
+    ("Yüksek lisans yapmış olmak tercih sebebidir.", None),
+    ("Yüksek lisans mezunlarına ek puan verilir.", None),
+    ("Alanında yüksek lisans yapmış olmak avantajdır.", None),
+    ("Lisans veya yüksek lisans mezunu olmak.", None),
+    ("En az lisans düzeyinde mezun olmak.", None),
+    ("Lisans ve lisansüstü diploma fotokopileri.", None),
+    ("İstenilen tecrübelerin lisans öğreniminden sonra olması gerekir.", None),
+])
+def test_graduate_requirement_is_read_only_when_mandatory(text, level):
+    assert _graduate(text) == level
+
+
+def test_bachelor_is_not_eligible_when_a_master_degree_is_required_and_the_sentence_is_quoted():
+    job = {
+        "title": "1 ÖĞRETİM GÖREVLİSİ ALACAK — Öğr. Gör.", "position": "Öğr. Gör.", "position_specific": True,
+        "education_requirement": "Bilgi İşlem",
+        "row_conditions": "Bilgisayar Mühendisliği lisans mezunu olup aynı bölümde yüksek lisans yapmış olmak.",
+        "description": "Bilgi İşlem\nBilgisayar Mühendisliği lisans mezunu olup aynı bölümde yüksek lisans yapmış olmak.",
+    }
+    result = classify_public_job(job, BACHELOR)
+    assert result["category"] == "UYGUN DEĞİL"
+    assert _education(result)["status"] == "not_met"
+    assert "yüksek lisans yapmış olmak" in _education(result)["detail"]
+    assert classify_public_job(job, MASTER)["category"] != "UYGUN DEĞİL"
+
+
+def test_requirement_applies_to_every_listing_kind_not_only_lecturers():
+    job = {
+        "title": "Uzman Yardımcısı Alımı", "position": "Uzman Yardımcısı",
+        "description": FILL + "Adayların bilgisayar mühendisliği lisans mezunu olması gerekir. Adayların alanında yüksek lisans yapmış olması zorunludur. "
+                              "KPSS P3 puan türünden en az 70 puan almış olmak.",
+    }
+    assert classify_public_job(job, BACHELOR)["category"] == "UYGUN DEĞİL"
+
+
+def test_preferred_master_degree_does_not_reject_and_preference_sections_are_recognised():
+    inline = {
+        "title": "Uzman Alımı", "position": "Uzman",
+        "description": FILL + "Bilgisayar mühendisliği bölümünden lisans mezunu olmak. Yüksek lisans yapmış olmak tercih sebebidir. KPSS P3 puan türünden en az 70 puan almış olmak.",
+    }
+    assert _education(classify_public_job(inline, BACHELOR))["status"] == "met"
+    section = {
+        "title": "Uzman Personel Alımı", "position": "Uzman",
+        "description": FILL + "2.1 Aranan Özel Şartlar\na) Bilgisayar mühendisliği bölümünden lisans mezunu olmak,\n"
+                              "2.2 Uzman Personel Adayları İçin Tercih Nedenleri\na) Ajansın faaliyet alanlarında deneyim sahibi olmak,\n"
+                              "b) İlgili alanda yüksek lisans veya doktora derecesine sahip olmak,\n3 SINAV\nSınav sözlü yapılacaktır.",
+    }
+    assert _education(classify_public_job(section, BACHELOR))["status"] == "met"
+
+
+def test_each_position_of_a_multi_position_listing_is_judged_on_its_own_row():
+    from backend.matching import decompose_job_positions
+    from backend.models import DocumentPosition, JobDocument
+    import json as _json
+
+    job = Job(id=7, title="2 SÖZLEŞMELİ PERSONEL ALACAK", organization="Örnek Üniversitesi", description="", source_name="SBB")
+    document = JobDocument(id=70, job_id=7, title="İlan", document_url="https://ornek.edu.tr/ilan.pdf", shared_requirements="", extracted_text="")
+    rows = [
+        DocumentPosition(document_id=70, row_index=1, position_title="Programcı", education_requirement="Bilgisayar Mühendisliği", requirements_text="Bilgisayar Mühendisliği",
+                         quota="1", kpss_score_type="", city="", qualification_codes="", written_exam_invite_text="",
+                         raw_cells=_json.dumps({"0": "Programcı", "1": "Bilgisayar Mühendisliği", "2": "Bilgisayar Mühendisliği bölümünden lisans mezunu olmak."})),
+        DocumentPosition(document_id=70, row_index=2, position_title="Uzman", education_requirement="Bilgisayar Mühendisliği", requirements_text="Bilgisayar Mühendisliği",
+                         quota="1", kpss_score_type="", city="", qualification_codes="", written_exam_invite_text="",
+                         raw_cells=_json.dumps({"0": "Uzman", "1": "Bilgisayar Mühendisliği", "2": "Bilgisayar Mühendisliği lisans mezunu olup alanında tezli yüksek lisans yapmış olmak."})),
+    ]
+    positions = decompose_job_positions(job, [document], {70: rows})
+    statuses = {item["position"]: _education(classify_public_job(item, BACHELOR))["status"] for item in positions}
+    assert statuses == {"Programcı": "met", "Uzman": "not_met"}
+
+
+def test_unclear_level_is_never_shown_as_eligible():
+    job = {"title": "5 ÖĞRETİM ELEMANI ALACAK", "position": "Öğretim Görevlisi", "description": ""}
+    assert classify_public_job(job, BACHELOR)["category"] == "POTANSİYEL OLARAK UYGUN"
+    mixed = {
+        "title": "9 ADET ÖĞRETİM ELEMANI ALACAK", "position": "9 ADET ÖĞRETİM ELEMANI ALACAK",
+        "description": FILL + "Bilgisayar Mühendisliği bölümü lisans mezunu olmak. Elektronik alanında tezli yüksek lisans veya doktora yapıyor olmak.",
+    }
+    result = classify_public_job(mixed, BACHELOR)
+    assert result["category"] == "POTANSİYEL OLARAK UYGUN" and "kadro" in _education(result)["detail"]
+
+
+def test_rank_rule_in_the_listing_binds_only_that_rank():
+    rule = "Öğretim görevlisi kadrosuna başvuracak adaylarda en az tezli yüksek lisans derecesine sahip olmak şartı aranır."
+    lecturer = {"title": "3 ÖĞRETİM ELEMANI ALACAK — Öğretim Görevlisi", "position": "Öğretim Görevlisi", "description": FILL + rule + " Bilgisayar mühendisliği lisans mezunu olmak."}
+    assert classify_public_job(lecturer, BACHELOR)["category"] == "UYGUN DEĞİL"
+    text = rule
+    assert graduate_requirement([(text, normalize_text(text))], "arastirma gorevlisi")[0] is None
