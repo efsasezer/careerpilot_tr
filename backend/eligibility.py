@@ -118,6 +118,10 @@ def _job_value(job, key, default=""):
 _LIST_MARKER = re.compile(r"^\s*(?:[a-zçğıöşü]{1,2}[\)\.]|\d{1,2}[\)\.\-]|[-•–▪*])\s+", re.I)
 
 
+# "2.2 Tercih Nedenleri", "3 SINAV": numaralı bölüm başlığı; önceki maddeye eklenmez.
+_HEADING_LINE = re.compile(r"^\d{1,2}(?:\.\d{1,2})+\.?\s+\S|^\d{1,2}[.)]?\s+[A-ZÇĞİÖŞÜ]{3,}(?:\s|$)")
+
+
 def reflow_text(text):
     """PDF'den gelen satır sonu kırılmalarını cümle bütünlüğü için birleştirir."""
     lines = [line.rstrip() for line in (text or "").splitlines()]
@@ -133,6 +137,7 @@ def reflow_text(text):
             and len(previous) >= 45
             and not re.search(r"[.;:!?]$", previous)
             and not _LIST_MARKER.match(stripped)
+            and not _HEADING_LINE.match(stripped)
             and not re.match(r"^[^:：]{2,40}[:：]\s*\S", stripped)
         ):
             out[-1] = f"{previous} {stripped}"
@@ -570,6 +575,7 @@ def _assess_education(candidate, evidence, codes, title="", position="", positio
             return "not_met", (
                 f"İlan en az {wanted} öğrenimi istiyor (“{quote}”); "
                 f"profilinizdeki öğrenim düzeyi {LEVEL_NAMES.get(level, 'daha düşük')}."
+                + (" Lisansüstü öğreniminiz sürüyorsa Profil > Eğitim bölümüne ekleyin." if "yapiyor" in normalize_text(quote) or "ogrenci" in normalize_text(quote) else "")
             )
     if levels and level is not None and level < min(levels):
         return "not_met", (
