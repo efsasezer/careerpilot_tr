@@ -373,3 +373,64 @@ def test_certificate_state_is_saved_with_the_profile(client):
     saved = client.put("/profile", json={**profile, "certificate_state": "none"}).json()
     assert saved["certificate_state"] == "none"
     assert client.put("/profile", json={**profile, "certificate_state": "bilinmiyor"}).status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# Madde 4 — Aynı ilanın bütün kaynakları
+# ---------------------------------------------------------------------------
+
+def _source_job(db, source, organization, title, deadline=date(2026, 11, 30), start=date(2026, 11, 23), **extra):
+    return _job(db, source_name=source, organization=organization, title=title, application_deadline=deadline,
+                application_start=start, source_url=f"https://ornek.gov.tr/{source[:3]}/{abs(hash(title)) % 10_000}",
+                description=extra.pop("description", "Herhangi bir lisans programından mezun olmak. " * 8), **extra)
+
+
+def _groups(db):
+    invalidate_cache()
+    groups = {}
+    for item in build_matches(db, full=False)["jobs"]:
+        groups.setdefault(item["parent_job_id"], item)
+    return list(groups.values())
+
+
+def test_afad_listing_shows_every_source_and_keeps_two_positions_apart(db):
+    AFAD = "AFET VE ACİL DURUM YÖNETİMİ BAŞKANLIĞI"
+    _source_job(db, "Kariyer Kapısı", f"{AFAD} (AFAD)", f"{AFAD} (AFAD) - Afet ve Acil Durum Yönetimi Denetçi Yardımcısı Giriş Sınavı İlanı (2026) - Bilgisayar Mühendisliği Grubu", description="Denetçi yardımcısı. " * 80)
+    _source_job(db, "Kariyer Kapısı", f"{AFAD} (AFAD)", f"{AFAD} (AFAD) - Afet ve Acil Durum Yönetimi Uzman Yardımcısı Giriş Sınavı İlanı (2026)", description="Uzman yardımcısı. " * 70)
+    _source_job(db, "SBB Kamu İlanları", AFAD, "13 AFET VE ACİL DURUM YÖNETİMİ UZMAN YARDIMCISI ALACAK")
+    _source_job(db, "SBB Kamu İlanları", AFAD, "7 AFET VE ACİL DURUM YÖNETİMİ DENETÇİ YARDIMCISI ALACAK")
+    _source_job(db, "İlan.gov.tr", f"T.C. İÇİŞLERİ BAKANLIĞI {AFAD}", "Afet ve Acil Durum Yönetimi Başkanlığı Denetçi Yardımcısı Giriş Sınavı İlanı", deadline=None, start=None)
+    iskur_title = "AFAD Afet ve Acil Durum Yönetimi Uzman Yardımcısı Sınav İlanı"
+    _source_job(db, "İŞKUR Kamu Memur Alım İlanları", iskur_title, iskur_title, start=None)
+
+    groups = _groups(db)
+    assert len(groups) == 2  # iki ayrı ilan; altı kaynak kaydı
+
+    def titles(group):
+        return " | ".join(db.get(Job, source["job_id"]).title for source in group["sources"]).upper()
+
+    denetci = next(group for group in groups if "DENETÇİ" in titles(group))
+    uzman = next(group for group in groups if "UZMAN" in titles(group))
+    assert "UZMAN" not in titles(denetci) and "DENETÇİ" not in titles(uzman)  # pozisyonlar karışmadı
+    assert sorted(s["source_name"] for s in denetci["sources"]) == ["Kariyer Kapısı", "SBB Kamu İlanları", "İlan.gov.tr"]
+    assert sorted(s["source_name"] for s in uzman["sources"]) == ["Kariyer Kapısı", "SBB Kamu İlanları", "İŞKUR Kamu Memur Alım İlanları"]
+    for group in (denetci, uzman):  # başvuru kaynağı en başta ve her kaynağın bağlantısı var
+        assert group["sources"][0]["source_name"] == "Kariyer Kapısı" and group["sources"][0]["application"] is True
+        assert all(source["source_url"] for source in group["sources"])
+
+
+def test_primary_source_is_listed_too_and_single_source_listing_has_one_entry(db):
+    job = _source_job(db, "Kariyer Kapısı", "NÜKLEER DÜZENLEME KURUMU BAŞKANLIĞI", "NÜKLEER DÜZENLEME KURUMU BAŞKANLIĞI - SÖZLEŞMELİ BİLİŞİM PERSONELİ GİRİŞ SINAVI İLANI", description="Bilişim personeli. " * 60)
+    _source_job(db, "SBB Kamu İlanları", "NÜKLEER DÜZENLEME KURUMU", "8 SÖZLEŞMELİ BİLİŞİM PERSONELİ ALACAK")
+    _source_job(db, "İlan.gov.tr", "BAŞKA BİR KURUM", "Tek kaynaklı memur alım ilanı", deadline=date(2026, 12, 20))
+    groups = {g["parent_job_id"]: g for g in _groups(db)}
+    nuclear = groups[job.id]
+    assert [(s["source_name"], s["primary"]) for s in nuclear["sources"]] == [("Kariyer Kapısı", True), ("SBB Kamu İlanları", False)]
+    single = next(g for g in groups.values() if g["organization"] == "BAŞKA BİR KURUM")
+    assert len(single["sources"]) == 1 and single["sources"][0]["primary"] is True
+
+
+def test_similar_listings_of_different_organizations_are_not_merged(db):
+    _source_job(db, "Kariyer Kapısı", "ANKARA ÜNİVERSİTESİ REKTÖRLÜĞÜ", "ANKARA ÜNİVERSİTESİ - Sözleşmeli Bilişim Personeli Alımı")
+    _source_job(db, "SBB Kamu İlanları", "HACETTEPE ÜNİVERSİTESİ REKTÖRLÜĞÜ", "5 SÖZLEŞMELİ BİLİŞİM PERSONELİ ALACAK", deadline=date(2026, 12, 1), start=date(2026, 11, 20))
+    assert all(len(group["sources"]) == 1 for group in _groups(db))

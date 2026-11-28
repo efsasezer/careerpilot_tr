@@ -56,7 +56,7 @@ export function JobCard({ group, onDecision }: { group: JobGroup; onDecision?: (
           {job.city && !multiple && <span><MapPin size={13} aria-hidden /> {job.city.split("\n")[0]}</span>}
           {job.kpss_score_type && <span>KPSS {job.kpss_score_type.split("/").slice(0, 3).join(", ")}{job.kpss_score_type.split("/").length > 3 ? "…" : ""}{job.kpss_min_score !== null ? ` · en az ${job.kpss_min_score}` : ""}</span>}
           <span>Son başvuru {formatDate(job.application_deadline, "belirtilmemiş")}</span>
-          <span>{job.source_name.replace(" Kamu Memur Alım İlanları", "").replace(" Kamu İlanları", "").replace(" Genel Müdürlüğü", "")}</span>
+          <span>{job.sources.map((source) => source.source_name.replace(" Kamu Memur Alım İlanları", "").replace(" Kamu İlanları", "").replace(" Genel Müdürlüğü", "")).join(" · ")}</span>
         </div>
       </button>
       {(group.category === "POTANSİYEL OLARAK UYGUN" || jobLevel) && (

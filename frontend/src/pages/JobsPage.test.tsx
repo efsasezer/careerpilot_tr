@@ -8,7 +8,7 @@ import type { MatchedPosition, MatchCategory } from "../types/api";
 function position(jobId: number, organization: string, category: MatchCategory, extra: Partial<MatchedPosition> = {}): MatchedPosition {
   return {
     id: String(jobId), parent_job_id: jobId, title: `${organization} ilanı`, position: `${organization} pozisyonu`, organization,
-    city: null, quota: null, source_url: null, source_name: "SBB Kamu İlanları", also_listed: [], announcement_date: null,
+    city: null, quota: null, source_url: null, source_name: "SBB Kamu İlanları", also_listed: [], sources: [{ source_name: "SBB Kamu İlanları", source_url: null, primary: true, application: false, job_id: jobId }], announcement_date: null,
     application_start: null, application_deadline: "2099-01-10", days_left: 5, application_status: "Başvuru Açık", is_expired: false,
     employment_type: "", recruitment_method: "", education_requirement: "", qualification_codes: "", kpss_score_type: "P3",
     kpss_min_score: 70, location_match: null, tracking: "", saved: false, applied: false, hidden: false, stage: "", category, system_category: category, verification: null, out_of_preference: false, ocr_confidence: null, data_status: "read", review_required: false, cancellation_notice: "", basis: null, notes: "", first_seen: null,

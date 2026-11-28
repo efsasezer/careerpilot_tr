@@ -70,6 +70,7 @@ function DrawerBody({ job }: { job: JobDetail }) {
   const [selectedId, setSelectedId] = useState(positions[0].id);
   const selected = positions.find((item) => item.id === selectedId) ?? positions[0];
   const documents = job.document_review?.documents ?? [];
+  const application = selected.sources.find((source) => source.application) ?? null;
   // Düğmeler tıklandığı anda yerelde değişir; art arda hızlı tıklamada her istek istenen SON değeri taşır.
   const [flags, setFlags] = useState({ saved: job.saved, applied: job.applied, hidden: job.hidden, stage: job.stage });
   useEffect(() => {
@@ -180,8 +181,13 @@ function DrawerBody({ job }: { job: JobDetail }) {
         </button>
         {job.has_pdf && <button className="button" onClick={showPdf}><FileText size={16} /> Resmî PDF'i oku</button>}
         {(job.description || job.source_url) && <button className="button" disabled={sourceTextLoading} onClick={showSourceText}><FileText size={16} /> {sourceTextLoading ? "İlan metni alınıyor…" : "İlan metnini oku"}</button>}
-        {job.source_url && (
-          <a className="button button-primary" href={job.source_url} target="_blank" rel="noreferrer">
+        {application?.source_url && (
+          <a className="button button-primary" href={application.source_url} target="_blank" rel="noreferrer">
+            Kariyer Kapısı'nda aç / başvur <ExternalLink size={15} />
+          </a>
+        )}
+        {job.source_url && job.source_url !== application?.source_url && (
+          <a className={`button ${application?.source_url ? "" : "button-primary"}`} href={job.source_url} target="_blank" rel="noreferrer">
             Resmî ilana git <ExternalLink size={15} />
           </a>
         )}
@@ -270,25 +276,28 @@ function DrawerBody({ job }: { job: JobDetail }) {
           placeholder="Hazırlanacak belgeler, hatırlatmalar…" />
       </section>
 
-      {(documents.length > 0 || selected.also_listed.length > 0) && (
-        <section className="drawer-section">
-          <h3>Kaynaklar ve belgeler</h3>
-          <ul className="link-list">
-            {documents.map((document) => (
-              <li key={document.id}>
-                <a href={document.url} target="_blank" rel="noreferrer">{document.title || "Resmî belge"} <ExternalLink size={13} /></a>
-                <span>{document.status === "read" ? "Okundu" : document.status === "ocr" ? "OCR ile okundu, kontrol edin" : document.status === "partially_read" ? "Kısmen okundu" : "Otomatik okunamadı, bağlantıdan açın"}</span>
-              </li>
-            ))}
-            {selected.also_listed.map((other) => (
-              <li key={other.source_name}>
-                {other.source_url ? <a href={other.source_url} target="_blank" rel="noreferrer">{other.source_name} <ExternalLink size={13} /></a> : other.source_name}
-                <span>Aynı ilan bu kaynakta da yayımlandı</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+      <section className="drawer-section">
+        <h3>Kaynaklar ve belgeler</h3>
+        <ul className="link-list">
+          {selected.sources.map((source) => (
+            <li key={`${source.source_name}-${source.job_id}`} className={source.application ? "link-list-primary" : ""}>
+              {source.source_url
+                ? <a href={source.source_url} target="_blank" rel="noreferrer">{source.source_name} <ExternalLink size={13} /></a>
+                : source.source_name}
+              <span>{source.application ? "Başvuru buradan yapılır" : selected.sources.length > 1 ? "Aynı ilan bu kaynakta da yayımlandı" : "İlanın kaynağı"}</span>
+            </li>
+          ))}
+          {documents.map((document) => (
+            <li key={document.id}>
+              <a href={document.url} target="_blank" rel="noreferrer">{document.title || "Resmî belge"} <ExternalLink size={13} /></a>
+              <span>{document.status === "read" ? "Okundu" : document.status === "ocr" ? "OCR ile okundu, kontrol edin" : document.status === "partially_read" ? "Kısmen okundu" : "Otomatik okunamadı, bağlantıdan açın"}</span>
+            </li>
+          ))}
+        </ul>
+        {!selected.sources.some((source) => source.application) && (
+          <p className="hint">Bu ilanın Kariyer Kapısı kaydı bulunamadı; başvuru yolu için resmî ilan metnine bakın.</p>
+        )}
+      </section>
 
       {sourceText && (
         <details ref={sourceTextRef} open={sourceTextOpen} onToggle={(event) => setSourceTextOpen(event.currentTarget.open)} className="drawer-section drawer-text">

@@ -107,6 +107,8 @@ export interface MatchedPosition {
   kpss_score_type: string;
   kpss_min_score: number | null;
   location_match: boolean | null;
+  /** İlanın yayımlandığı bütün resmî kaynaklar; başvuru kaynağı (Kariyer Kapısı) en başta. */
+  sources: Array<{ source_name: string; source_url: string | null; primary: boolean; application: boolean; job_id: number }>;
   tracking: Tracking;
   /** Bağımsız işaretler: bir ilan aynı anda kayıtlı ve başvurulmuş olabilir. */
   saved: boolean;
