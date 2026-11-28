@@ -10,24 +10,28 @@ import { CATEGORY_LABEL, groupByJob, sortGroups, type JobGroup, DECISION_CATEGOR
 
 const CATEGORIES: MatchCategory[] = ["UYGUN", "POTANSİYEL OLARAK UYGUN", "UYGUN DEĞİL"];
 const PAGE_SIZE = 30;
-type Mode = "all" | "tracked" | "saved" | "applied";
+type Mode = "all" | "tracked" | "saved" | "applied" | "hidden";
 
 const MODES: Record<Mode, { title: string; description: string; empty: string; keep: (job: MatchedPosition) => boolean }> = {
   all: {
     title: "İlanlar", description: "Bütün kaynaklardaki kamu ilanları, profilinize göre sınıflandırılmış halde.",
-    empty: "Bu filtrelerle ilan bulunamadı", keep: (job) => job.tracking !== "hidden",
+    empty: "Bu filtrelerle ilan bulunamadı", keep: (job) => !job.hidden,
   },
   tracked: {
     title: "Takip listem", description: "Kaydettiğiniz ve başvurduğunuz bütün ilanlar.",
-    empty: "Henüz takip ettiğiniz ilan yok", keep: (job) => !["", "hidden"].includes(job.tracking),
+    empty: "Henüz takip ettiğiniz ilan yok", keep: (job) => job.saved || job.applied,
   },
   saved: {
     title: "Kaydettiklerim", description: "Daha sonra bakmak için kaydettiğiniz ilanlar. Son başvurusu yaklaşınca bildirim alırsınız.",
-    empty: "Kaydettiğiniz ilan yok", keep: (job) => job.tracking === "saved",
+    empty: "Kaydettiğiniz ilan yok", keep: (job) => job.saved,
   },
   applied: {
     title: "Başvurduklarım", description: "Başvurduğunuz ilanlar ve sonuç durumları. Sınav ve sonuç tarihleri takvimde öne çıkar.",
-    empty: "Başvurduğunuz ilan yok", keep: (job) => ["applied", "awaiting", "won", "lost"].includes(job.tracking),
+    empty: "Başvurduğunuz ilan yok", keep: (job) => job.applied,
+  },
+  hidden: {
+    title: "İlgilenmediklerim", description: "“İlgilenmiyorum” dediğiniz ilanlar. Genel listede görünmezler; buradan geri alabilirsiniz.",
+    empty: "İlgilenmiyorum dediğiniz ilan yok", keep: (job) => job.hidden,
   },
 };
 

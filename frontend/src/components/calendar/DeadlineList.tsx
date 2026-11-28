@@ -15,7 +15,7 @@ export function DeadlineList({ includeAll, hiddenFilters }: { includeAll: boolea
   const open = useOpenJob();
 
   const months = useMemo(() => {
-    const groups = groupByJob((query.data?.jobs ?? []).filter((job) => !job.is_expired && job.tracking !== "hidden"))
+    const groups = groupByJob((query.data?.jobs ?? []).filter((job) => !job.is_expired && !job.hidden))
       .filter(() => !hiddenFilters.includes("application"))
       .filter((group) => group.primary.application_deadline && (includeAll || group.category !== "UYGUN DEĞİL"))
       .sort((a, b) => a.primary.application_deadline!.localeCompare(b.primary.application_deadline!));

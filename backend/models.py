@@ -227,17 +227,66 @@ class UserSession(Base):
 
 
 class UserJobState(Base):
-    """Kaydet / başvurdum / sonuç bekleniyor / kazandım / olmadı / ilgilenmiyorum ve notlar."""
+    """Kullanıcının ilanla ilgili işaretleri ve notu.
+
+    Kaydet, Başvurdum ve İlgilenmiyorum BİRBİRİNDEN BAĞIMSIZ saklanır: bir ilan aynı anda hem
+    kayıtlı hem başvurulmuş olabilir. `tracking` sütunu eski sürümlerle uyum için tutulur ve bu
+    işaretlerden türetilir; karar kaynağı değildir.
+    """
 
     __tablename__ = "user_job_state"
 
     job_id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    # "" | saved | applied | awaiting | won | lost | hidden
+    # Türetilmiş özet: "" | saved | applied | awaiting | won | lost | hidden
     tracking: Mapped[str] = mapped_column(String(20), default="")
+    saved: Mapped[bool] = mapped_column(Boolean, default=False)
+    applied: Mapped[bool] = mapped_column(Boolean, default=False)
+    hidden: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Başvurunun aşaması (yalnızca applied iken anlamlı): "" | awaiting | won | lost
+    stage: Mapped[str] = mapped_column(String(20), default="")
+    saved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     notes: Mapped[str] = mapped_column(Text, default="")
     # True ise bu ilan için hatırlatma ve bildirim üretilmez.
     muted: Mapped[bool] = mapped_column(Boolean, default=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime)
+
+    def __init__(self, **values):
+        legacy = values.pop("tracking", "")
+        explicit = any(name in values for name in ("saved", "applied", "hidden", "stage"))
+        values.setdefault("saved", False)
+        values.setdefault("applied", False)
+        values.setdefault("hidden", False)
+        values.setdefault("stage", "")
+        super().__init__(**values)
+        if legacy and not explicit:
+            apply_tracking(self, legacy)
+        self.tracking = tracking_of(self)
+
+
+def tracking_of(state) -> str:
+    """Bağımsız işaretlerden tek sözcüklük özet. Başvuru bir olgudur; gizlense bile öne geçer."""
+    if state is None:
+        return ""
+    if state.applied:
+        return state.stage or "applied"
+    if state.hidden:
+        return "hidden"
+    return "saved" if state.saved else ""
+
+
+def apply_tracking(state, value: str) -> None:
+    """Eski tek değerli takip durumunu bağımsız işaretlere çevirir (eski istemciler ve göç için)."""
+    if value == "saved":
+        state.saved = True
+    elif value in ("applied", "awaiting", "won", "lost"):
+        state.applied, state.stage = True, "" if value == "applied" else value
+    elif value == "hidden":
+        state.hidden = True
+    elif value == "":
+        state.saved = state.applied = state.hidden = False
+        state.stage = ""
+    state.tracking = tracking_of(state)
 
 
 class UserVerification(Base):

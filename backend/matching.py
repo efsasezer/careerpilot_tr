@@ -21,7 +21,7 @@ from .eligibility import (
 )
 from .models import (
     CandidateProfile, DocumentPosition, Job, JobDocument, JobDocumentScan, JobEvent,
-    UserJobState, UserVerification,
+    UserJobState, UserVerification, tracking_of,
 )
 from .sync import _role_words, organization_key
 
@@ -439,7 +439,11 @@ def _build_matches(db: Session, *, full: bool, today: date, cache_key, stored_pr
             {"source_name": other.source_name, "source_url": other.source_url or None} for other in duplicates
         ]
         state = states.get(job.id) or next((states[other.id] for other in duplicates if other.id in states), None)
-        tracking = state.tracking if state else ""
+        tracking = tracking_of(state)
+        flags = {
+            "saved": bool(state and state.saved), "applied": bool(state and state.applied),
+            "hidden": bool(state and state.hidden), "stage": (state.stage or "") if state else "",
+        }
         notes = state.notes if state else ""
         job_verifications = verifications.get(job.id, {})
         content_hash, snapshot = job_content_version(job, job_documents, positions_by_document)
@@ -509,6 +513,7 @@ def _build_matches(db: Session, *, full: bool, today: date, cache_key, stored_pr
                 "verification": verification,
                 "ocr_confidence": min(ocr_scores) if ocr_scores else None,
                 "tracking": tracking,
+                **flags,
                 # Veri/belge durumu, uygunluk kategorisinden bağımsız gösterilir.
                 "data_status": (
                     "ocr" if ocr_scores
@@ -574,6 +579,7 @@ def job_summaries(matches: dict) -> list[dict]:
             "application_status": item["application_status"],
             "days_left": item["days_left"],
             "tracking": item["tracking"],
+            "saved": item["saved"], "applied": item["applied"], "hidden": item["hidden"], "stage": item["stage"],
             "location_match": item["location_match"],
             "category": item["category"],
             "data_quality": item["match"]["data_quality"],

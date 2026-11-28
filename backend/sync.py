@@ -773,7 +773,11 @@ def _move_user_data(db: Session, source_id: int, target_id: int) -> None:
 
     state = db.get(UserJobState, source_id)
     if state is not None and db.get(UserJobState, target_id) is None:
-        db.add(UserJobState(job_id=target_id, tracking=state.tracking, notes=state.notes, updated_at=state.updated_at))
+        db.add(UserJobState(
+            job_id=target_id, tracking=state.tracking, saved=state.saved, applied=state.applied, hidden=state.hidden,
+            stage=state.stage, saved_at=state.saved_at, applied_at=state.applied_at, muted=state.muted,
+            notes=state.notes, updated_at=state.updated_at,
+        ))
         db.delete(state)
     taken = {item.position_id for item in db.scalars(select(UserVerification).where(UserVerification.job_id == target_id)).all()}
     for item in db.scalars(select(UserVerification).where(UserVerification.job_id == source_id)).all():

@@ -1,4 +1,4 @@
-import { Bell, GraduationCap, KeyRound, Bookmark, BookmarkCheck, CalendarDays, Compass, LayoutDashboard, ListChecks, LogOut, Menu, Radio, RefreshCw, SendHorizontal, Settings, UserRound, X } from "lucide-react";
+import { Bell, GraduationCap, KeyRound, Bookmark, BookmarkCheck, CalendarDays, Compass, EyeOff, LayoutDashboard, ListChecks, LogOut, Menu, Radio, RefreshCw, SendHorizontal, Settings, UserRound, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -11,6 +11,7 @@ const navigation = [
   { to: "/tracked", label: "Takip listem", icon: Bookmark },
   { to: "/saved", label: "Kaydettiklerim", icon: BookmarkCheck },
   { to: "/applied", label: "Başvurduklarım", icon: SendHorizontal },
+  { to: "/hidden", label: "İlgilenmediklerim", icon: EyeOff },
   { to: "/calendar", label: "Başvuru takvimi", icon: CalendarDays },
   { to: "/ylsy", label: "YLSY duyuruları", icon: GraduationCap },
   { to: "/kariyer-kapisi", label: "Kariyer Kapısı hesabım", icon: KeyRound },
@@ -25,8 +26,8 @@ export function AppLayout({ children, onLogout }: { children: ReactNode; onLogou
   const matches = useMatches();
   const counts = { "/saved": new Set<number>(), "/applied": new Set<number>() };
   for (const job of matches.data?.jobs ?? []) {
-    if (job.tracking === "saved") counts["/saved"].add(job.parent_job_id);
-    if (["applied", "awaiting", "won", "lost"].includes(job.tracking)) counts["/applied"].add(job.parent_job_id);
+    if (job.saved) counts["/saved"].add(job.parent_job_id);
+    if (job.applied) counts["/applied"].add(job.parent_job_id);
   }
   const notifications = useNotifications();
   const sync = useSyncStatus();

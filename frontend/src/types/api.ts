@@ -106,6 +106,11 @@ export interface MatchedPosition {
   kpss_min_score: number | null;
   location_match: boolean | null;
   tracking: Tracking;
+  /** Bağımsız işaretler: bir ilan aynı anda kayıtlı ve başvurulmuş olabilir. */
+  saved: boolean;
+  applied: boolean;
+  hidden: boolean;
+  stage: "" | "awaiting" | "won" | "lost";
   /** Geçerli kategori: kullanıcının kararı varsa o, yoksa sistemin kararı. */
   category: MatchCategory;
   system_category: MatchCategory;
@@ -232,6 +237,10 @@ export interface JobDetail {
   description: string;
   document_review: { status: string; error: string; documents: OfficialDocument[] } | null;
   tracking: Tracking;
+  saved: boolean;
+  applied: boolean;
+  hidden: boolean;
+  stage: "" | "awaiting" | "won" | "lost";
   notes: string;
   has_pdf: boolean;
   events: JobEvent[];

@@ -70,7 +70,11 @@ function DrawerBody({ job }: { job: JobDetail }) {
   const [selectedId, setSelectedId] = useState(positions[0].id);
   const selected = positions.find((item) => item.id === selectedId) ?? positions[0];
   const documents = job.document_review?.documents ?? [];
-  const current = job.tracking;
+  // Düğmeler tıklandığı anda yerelde değişir; art arda hızlı tıklamada her istek istenen SON değeri taşır.
+  const [flags, setFlags] = useState({ saved: job.saved, applied: job.applied, hidden: job.hidden, stage: job.stage });
+  useEffect(() => {
+    if (!tracking.isPending) setFlags({ saved: job.saved, applied: job.applied, hidden: job.hidden, stage: job.stage });
+  }, [job.saved, job.applied, job.hidden, job.stage, tracking.isPending]);
   const stale = positions.find((item) => item.verification?.stale)?.verification ?? null;
   const needsManual = selected.data_status === "listing_only" || selected.data_status === "ocr";
   const hasResultDate = job.events.some((event) => event.kind === "result");
@@ -83,8 +87,21 @@ function DrawerBody({ job }: { job: JobDetail }) {
     if (sourceTextOpen) sourceTextRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [sourceTextOpen, sourceText]);
 
-  function setTracking(value: Tracking) {
-    tracking.mutate({ jobId: job.id, tracking: current === value ? "" : value, notes });
+  function toggle(flag: "saved" | "applied" | "hidden") {
+    const value = !flags[flag];
+    setFlags((previous) => ({
+      ...previous, [flag]: value,
+      // Kaydet ile İlgilenmiyorum aynı anda olmaz (son basılan geçerli); Başvurdum hiçbirini etkilemez.
+      ...(flag === "saved" && value ? { hidden: false } : {}),
+      ...(flag === "hidden" && value ? { saved: false } : {}),
+      ...(flag === "applied" && !value ? { stage: "" as const } : {}),
+    }));
+    tracking.mutate({ jobId: job.id, [flag]: value });
+  }
+
+  function setStage(stage: "" | "awaiting" | "won" | "lost") {
+    setFlags((previous) => ({ ...previous, applied: true, stage }));
+    tracking.mutate({ jobId: job.id, stage });
   }
 
   async function showPdf() {
@@ -148,17 +165,17 @@ function DrawerBody({ job }: { job: JobDetail }) {
       )}
 
       <div className="drawer-actions">
-        <button className={`button ${current === "saved" ? "button-active" : ""}`} onClick={() => setTracking("saved")}>
-          <Bookmark size={16} /> {current === "saved" ? "Kaydedildi" : "Kaydet"}
+        <button className={`button ${flags.saved ? "button-active" : ""}`} aria-pressed={flags.saved} onClick={() => toggle("saved")}>
+          <Bookmark size={16} /> {flags.saved ? "Kaydedildi" : "Kaydet"}
         </button>
-        <button className={`button ${APPLIED_FLOW.includes(current) ? "button-active" : ""}`} onClick={() => setTracking("applied")}>
-          <CheckCheck size={16} /> {APPLIED_FLOW.includes(current) ? "Başvuruldu" : "Başvurdum"}
+        <button className={`button ${flags.applied ? "button-active" : ""}`} aria-pressed={flags.applied} onClick={() => toggle("applied")}>
+          <CheckCheck size={16} /> {flags.applied ? "Başvuruldu" : "Başvurdum"}
         </button>
-        <button className={`button ${current === "hidden" ? "button-active" : ""}`} onClick={() => setTracking("hidden")}>
-          <EyeOff size={16} /> {current === "hidden" ? "Gizlendi" : "İlgilenmiyorum"}
+        <button className={`button ${flags.hidden ? "button-active" : ""}`} aria-pressed={flags.hidden} onClick={() => toggle("hidden")}>
+          <EyeOff size={16} /> {flags.hidden ? "İlgilenmiyorum (geri al)" : "İlgilenmiyorum"}
         </button>
         <button className={`button ${job.muted ? "button-active" : ""}`} disabled={tracking.isPending}
-          onClick={() => tracking.mutate({ jobId: job.id, tracking: current, notes, muted: !job.muted })}>
+          onClick={() => tracking.mutate({ jobId: job.id, muted: !job.muted })}>
           {job.muted ? <BellOff size={16} /> : <Bell size={16} />} {job.muted ? "Bildirimler kapalı" : "Bildirimler açık"}
         </button>
         {job.has_pdf && <button className="button" onClick={showPdf}><FileText size={16} /> Resmî PDF'i oku</button>}
@@ -170,17 +187,21 @@ function DrawerBody({ job }: { job: JobDetail }) {
         )}
       </div>
       {tracking.error && <p className="field-error" role="alert">{tracking.error.message}</p>}
-      {APPLIED_FLOW.includes(current) && (
+      {flags.applied && flags.hidden && (
+        <p className="hint">Bu ilana başvurduğun için “İlgilenmiyorum” desen de Başvurduklarım'da kalır ve sınav/sonuç uyarıları sürer.</p>
+      )}
+      {flags.applied && (
         <div className="flow">
           <span>Başvuru durumu:</span>
           {APPLIED_FLOW.map((step) => (
-            <button key={step} className={`chip chip-button ${current === step ? "chip-accent" : ""}`} onClick={() => tracking.mutate({ jobId: job.id, tracking: step, notes })}>
+            <button key={step} className={`chip chip-button ${(flags.stage || "applied") === step ? "chip-accent" : ""}`}
+              onClick={() => setStage(step === "applied" ? "" : step as "awaiting" | "won" | "lost")}>
               {TRACKING_LABEL[step]}
             </button>
           ))}
         </div>
       )}
-      {APPLIED_FLOW.includes(current) && !hasResultDate && <AddEvent jobId={job.id} prompt="Sonuç tarihi eklemek ister misin?" kind="result" />}
+      {flags.applied && !hasResultDate && <AddEvent jobId={job.id} prompt="Sonuç tarihi eklemek ister misin?" kind="result" />}
 
       <section className="drawer-section">
         <h3>Kendi kararınız</h3>
@@ -245,7 +266,7 @@ function DrawerBody({ job }: { job: JobDetail }) {
         <h3>Notlarım</h3>
         <label className="sr-only" htmlFor="job-notes">İlan notu</label>
         <textarea id="job-notes" rows={3} value={notes} onChange={(event) => setNotes(event.target.value)}
-          onBlur={() => notes !== job.notes && tracking.mutate({ jobId: job.id, tracking: current, notes })}
+          onBlur={() => notes !== job.notes && tracking.mutate({ jobId: job.id, notes })}
           placeholder="Hazırlanacak belgeler, hatırlatmalar…" />
       </section>
 

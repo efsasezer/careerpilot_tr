@@ -11,7 +11,7 @@ function position(jobId: number, organization: string, category: MatchCategory, 
     city: null, quota: null, source_url: null, source_name: "SBB Kamu İlanları", also_listed: [], announcement_date: null,
     application_start: null, application_deadline: "2099-01-10", days_left: 5, application_status: "Başvuru Açık", is_expired: false,
     employment_type: "", recruitment_method: "", education_requirement: "", qualification_codes: "", kpss_score_type: "P3",
-    kpss_min_score: 70, location_match: null, tracking: "", category, system_category: category, verification: null, out_of_preference: false, ocr_confidence: null, data_status: "read", review_required: false, cancellation_notice: "", basis: null, notes: "", first_seen: null,
+    kpss_min_score: 70, location_match: null, tracking: "", saved: false, applied: false, hidden: false, stage: "", category, system_category: category, verification: null, out_of_preference: false, ocr_confidence: null, data_status: "read", review_required: false, cancellation_notice: "", basis: null, notes: "", first_seen: null,
     match: {
       category, reason: "gerekçe", kind: "standard", data_quality: "full", met_conditions: [], failed_conditions: [], unknown_conditions: [],
       general_conditions: [], requirements: [{ name: "Eğitim", status: category === "UYGUN" ? "met" : "not_met", detail: `${organization} eğitim gerekçesi`, evidence: "" }],
@@ -25,8 +25,8 @@ function position(jobId: number, organization: string, category: MatchCategory, 
 const jobs = [
   position(1, "Uygun Kurum", "UYGUN"),
   position(2, "Başka Kurum", "UYGUN DEĞİL"),
-  position(3, "Gizli Kurum", "UYGUN", { tracking: "hidden" }),
-  position(4, "Kayıtlı Kurum", "UYGUN DEĞİL", { tracking: "saved" }),
+  position(3, "Gizli Kurum", "UYGUN", { tracking: "hidden", hidden: true }),
+  position(4, "Kayıtlı Kurum", "UYGUN DEĞİL", { tracking: "saved", saved: true }),
 ];
 
 vi.mock("../services/api/hooks", () => {

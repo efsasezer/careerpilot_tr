@@ -28,7 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .eligibility import normalize_text
-from .models import AccountApplication, AppSetting, Job, UserJobState
+from .models import AccountApplication, AppSetting, Job, UserJobState, tracking_of
 
 logger = logging.getLogger(__name__)
 
@@ -165,9 +165,11 @@ def store_records(db: Session, records: list[dict], now: datetime | None = None)
         if row.section == "applications" and row.match_status in ("matched", "confirmed") and row.job_id:
             state = db.get(UserJobState, row.job_id)
             if state is None:
-                db.add(UserJobState(job_id=row.job_id, tracking="applied", notes="", updated_at=now))
-            elif state.tracking in ("", "saved"):
-                state.tracking, state.updated_at = "applied", now
+                db.add(UserJobState(job_id=row.job_id, applied=True, applied_at=now, muted=False, notes="", updated_at=now))
+            elif not state.applied:
+                # Yalnızca "Başvurdum" işareti eklenir; Kaydet, not ve elle verilen aşama değişmez.
+                state.applied, state.applied_at, state.updated_at = True, state.applied_at or now, now
+                state.tracking = tracking_of(state)
     db.commit()
     invalidate_cache()
     return report

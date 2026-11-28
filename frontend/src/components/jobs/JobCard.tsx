@@ -1,5 +1,5 @@
 import type { Decision } from "../../types/api";
-import { Bookmark, Building2, CheckCheck, MapPin, UserCheck } from "lucide-react";
+import { Bookmark, Building2, CheckCheck, EyeOff, MapPin, UserCheck } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { CategoryBadge, DataStatusChip, DeadlineChip } from "../shared/Badges";
 import { VerifyButtons } from "./VerifyButtons";
@@ -24,7 +24,6 @@ export function JobCard({ group, onDecision }: { group: JobGroup; onDecision?: (
   const reason = job.match.requirements.find((item) =>
     job.system_category === "UYGUN DEĞİL" ? item.status === "not_met" : job.system_category === "UYGUN" ? item.status === "met" : item.status === "unknown",
   )?.detail ?? job.match.reason;
-  const applied = ["applied", "awaiting", "won", "lost"].includes(job.tracking);
 
   return (
     <article className={`job-card ${job.is_expired ? "job-card-closed" : ""}`}>
@@ -38,8 +37,9 @@ export function JobCard({ group, onDecision }: { group: JobGroup; onDecision?: (
           {job.match.kind === "academic" && <span className="chip">Akademik</span>}
           <DataStatusChip status={job.data_status} />
           {job.cancellation_notice && job.application_status !== "İptal Edildi" && <span className="chip chip-warn">İptal duyurusu var</span>}
-          {job.tracking === "saved" && <span className="chip chip-accent"><Bookmark size={13} aria-hidden /> Kaydedildi</span>}
-          {applied && <span className="chip chip-accent"><CheckCheck size={13} aria-hidden /> {TRACKING_LABEL[job.tracking]}</span>}
+          {job.saved && <span className="chip chip-accent"><Bookmark size={13} aria-hidden /> Kaydedildi</span>}
+          {job.applied && <span className="chip chip-accent"><CheckCheck size={13} aria-hidden /> {TRACKING_LABEL[job.stage || "applied"]}</span>}
+          {job.hidden && <span className="chip"><EyeOff size={13} aria-hidden /> İlgilenmiyorum</span>}
         </div>
         <h3>{multiple ? group.title : job.position}</h3>
         <p className="job-card-org"><Building2 size={15} aria-hidden /> {group.organization}</p>

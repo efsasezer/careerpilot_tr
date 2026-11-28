@@ -5,7 +5,7 @@ import { DECISION_CATEGORY } from "../../utils/format";
 import type {
   Decision,
   AccountOverview, DiagnoseReport, SystemStatus, CalendarData, EventInput, JobDetail, ResultsOverview, YlsyOverview, MatchResponse, NotificationList, NotificationSettings,
-  Profile, ProfileUpdate, Source, SyncStatus, Task, TaskInput, Tracking, Verification,
+  Profile, ProfileUpdate, Source, SyncStatus, Task, TaskInput, Verification,
 } from "../../types/api";
 
 interface QueryOptions {
@@ -66,7 +66,7 @@ export const useUpdateProfile = () =>
 export const useStartSync = () =>
   useApiMutation<void, SyncStatus>(() => ({ path: "/sync", method: "POST" }), ["sync-status"]);
 export const useSetTracking = () =>
-  useApiMutation<{ jobId: number; tracking: Tracking; notes?: string; muted?: boolean }, unknown>(
+  useApiMutation<{ jobId: number; saved?: boolean; applied?: boolean; hidden?: boolean; stage?: "" | "awaiting" | "won" | "lost"; notes?: string; muted?: boolean }, unknown>(
     ({ jobId, ...body }) => ({ path: `/jobs/${jobId}/tracking`, method: "PATCH", body }), JOB_KEYS,
   );
 interface VerificationInput { jobId: number; decision: Decision; position_id?: string; note?: string }
