@@ -404,8 +404,22 @@ export interface AccountRecord {
   section_label: string;
   title: string;
   organization: string;
+  unit: string;
+  position: string;
   status: string;
+  status_detail: string;
   result: string;
+  previous_status: string;
+  previous_result: string;
+  /** İlk aktarımda gelen ve henüz "gördüm" denmemiş kayıt. */
+  is_new: boolean;
+  /** Durumu/sonucu değişen ya da ilk kez aktarılan, henüz "gördüm" denmemiş kayıt. */
+  unseen: boolean;
+  /** "eski durum → yeni durum" ya da yalnızca güncel durum. */
+  change: string;
+  changed_at: string | null;
+  source: "browser" | "paste";
+  first_seen_at: string;
   applied_date: string | null;
   exam_date: string | null;
   exam_time: string;
@@ -419,7 +433,15 @@ export interface AccountRecord {
 export interface AccountOverview {
   verified: boolean;
   last_success: string | null;
-  last_attempt: { at: string; error?: string | null; sections: Record<string, { status: string; count?: number; detail?: string }>; menu?: string[] } | null;
+  last_attempt: {
+    at: string; error?: string | null; error_code?: string | null; phase?: string | null; source?: string; path?: string[];
+    sections: Record<string, { status: string; count?: number; detail?: string; columns?: string[] }>; menu?: string[];
+    stored?: { new: number; updated: number; changed: number; matched: number; needs_review: number; unmatched: number };
+  } | null;
+  days_since_import: number | null;
+  stale: boolean;
+  stale_after_days: number;
+  login_wait_minutes: number;
   running: boolean;
   message: string;
   can_import_here: boolean;
@@ -460,4 +482,17 @@ export interface YlsyOverview {
     guide_date?: string | null; decision?: "eligible" | "not_eligible" | "needs_verification" | "no_fields"; checks?: YlsyCheck[];
     department_codes?: string[]; fields?: YlsyField[]; application?: { start: string; end: string; evidence: string } | null; read_errors?: string[];
   };
+}
+
+export interface Alert {
+  key: string;
+  kind: "account_change" | "result_today" | "result_found" | "exam_soon" | "result_overdue" | "opening_today" | "import_stale";
+  severity: "high" | "medium";
+  title: string;
+  detail: string;
+  job_id: number | null;
+  record_id: number | null;
+  date: string | null;
+  url: string;
+  action: "" | "acknowledge" | "result_seen" | "import";
 }

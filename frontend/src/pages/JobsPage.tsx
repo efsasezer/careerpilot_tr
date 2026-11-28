@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Search, X } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { JobCard } from "../components/jobs/JobCard";
+import { AccountApplications } from "../components/shared/AccountApplications";
 import { PageHeader } from "../components/shared/PageHeader";
 import { EmptyState, QueryState } from "../components/shared/QueryState";
 import { useMatches } from "../services/api/hooks";
@@ -87,6 +88,7 @@ export default function JobsPage({ mode = "all" }: { mode?: Mode }) {
   return (
     <QueryState isLoading={query.isLoading} error={query.error}>
       <PageHeader title={info.title} description={info.description} />
+      {mode === "applied" && <AccountApplications sections={["applications", "cancelled"]} title="Kariyer Kapısı hesabından aktarılan başvurular" compact />}
 
       {!tracked && (
         <div className="tabs" role="tablist" aria-label="Uygunluk durumu">

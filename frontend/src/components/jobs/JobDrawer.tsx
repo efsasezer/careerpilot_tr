@@ -12,6 +12,8 @@ import {
 import type { JobDetail, MatchedPosition, Tracking } from "../../types/api";
 import { CATEGORY_LABEL, TRACKING_LABEL, formatDate, formatTimestamp, DECISION_LABEL } from "../../utils/format";
 
+interface Flags { saved: boolean; applied: boolean; hidden: boolean; stage: "" | "awaiting" | "won" | "lost" }
+
 const ORDER = { UYGUN: 0, "POTANSİYEL OLARAK UYGUN": 1, "UYGUN DEĞİL": 2 } as const;
 const APPLIED_FLOW: Tracking[] = ["applied", "awaiting", "won", "lost"];
 
@@ -71,11 +73,50 @@ function DrawerBody({ job }: { job: JobDetail }) {
   const selected = positions.find((item) => item.id === selectedId) ?? positions[0];
   const documents = job.document_review?.documents ?? [];
   const application = selected.sources.find((source) => source.application) ?? null;
-  // Düğmeler tıklandığı anda yerelde değişir; art arda hızlı tıklamada her istek istenen SON değeri taşır.
-  const [flags, setFlags] = useState({ saved: job.saved, applied: job.applied, hidden: job.hidden, stage: job.stage });
+  // Düğmeler tıklandığı anda yerelde değişir. Yerel değer, sunucu aynı değeri döndürene kadar geçerlidir;
+  // böylece yanıt beklenirken yapılan ikinci tıklama eski duruma göre değil, ekranda görünen duruma göre işler.
+  const [overrides, setOverrides] = useState<Partial<Flags>>({});
+  const flags: Flags = {
+    saved: overrides.saved ?? job.saved, applied: overrides.applied ?? job.applied,
+    hidden: overrides.hidden ?? job.hidden, stage: overrides.stage ?? job.stage,
+  };
   useEffect(() => {
-    if (!tracking.isPending) setFlags({ saved: job.saved, applied: job.applied, hidden: job.hidden, stage: job.stage });
-  }, [job.saved, job.applied, job.hidden, job.stage, tracking.isPending]);
+    setOverrides((previous) => {
+      const server: Flags = { saved: job.saved, applied: job.applied, hidden: job.hidden, stage: job.stage };
+      const remaining = Object.fromEntries(Object.entries(previous).filter(([key, value]) => server[key as keyof Flags] !== value));
+      return Object.keys(remaining).length === Object.keys(previous).length ? previous : remaining;
+    });
+  }, [job.saved, job.applied, job.hidden, job.stage]);
+  // İstekler sırayla gider: biri sürerken gelen tıklamalar birleştirilir ve yalnızca istenen SON değer gönderilir.
+  const wanted = useRef<Partial<Flags>>({});
+  const sending = useRef(false);
+  async function flush() {
+    if (sending.current) return;
+    sending.current = true;
+    try {
+      while (Object.keys(wanted.current).length) {
+        const body = wanted.current;
+        wanted.current = {};
+        try {
+          await tracking.mutateAsync({ jobId: job.id, ...body });
+        } catch {
+          wanted.current = {};
+          setOverrides({});  // kaydedilemedi: ekran sunucudaki duruma döner, hata aşağıda gösterilir
+        }
+      }
+    } finally {
+      sending.current = false;
+    }
+  }
+  // Aynı anda gelen tıklamalar (ekran yeniden çizilmeden) da en son duruma göre işlesin.
+  const latest = useRef(flags);
+  latest.current = { ...flags, ...wanted.current };
+  function change(next: Partial<Flags>) {
+    latest.current = { ...latest.current, ...next };
+    setOverrides((previous) => ({ ...previous, ...next }));
+    wanted.current = { ...wanted.current, ...next };
+    void flush();
+  }
   const stale = positions.find((item) => item.verification?.stale)?.verification ?? null;
   const needsManual = selected.data_status === "listing_only" || selected.data_status === "ocr" || selected.parse_status !== "ok";
   const hasResultDate = job.events.some((event) => event.kind === "result");
@@ -89,20 +130,18 @@ function DrawerBody({ job }: { job: JobDetail }) {
   }, [sourceTextOpen, sourceText]);
 
   function toggle(flag: "saved" | "applied" | "hidden") {
-    const value = !flags[flag];
-    setFlags((previous) => ({
-      ...previous, [flag]: value,
+    const value = !latest.current[flag];
+    change({
+      [flag]: value,
       // Kaydet ile İlgilenmiyorum aynı anda olmaz (son basılan geçerli); Başvurdum hiçbirini etkilemez.
       ...(flag === "saved" && value ? { hidden: false } : {}),
       ...(flag === "hidden" && value ? { saved: false } : {}),
       ...(flag === "applied" && !value ? { stage: "" as const } : {}),
-    }));
-    tracking.mutate({ jobId: job.id, [flag]: value });
+    });
   }
 
-  function setStage(stage: "" | "awaiting" | "won" | "lost") {
-    setFlags((previous) => ({ ...previous, applied: true, stage }));
-    tracking.mutate({ jobId: job.id, stage });
+  function setStage(stage: Flags["stage"]) {
+    change({ applied: true, stage });
   }
 
   async function showPdf() {

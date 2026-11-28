@@ -1,3 +1,4 @@
+import { AlertsPanel } from "../components/shared/AlertsPanel";
 import { ArrowRight, BellRing, CircleAlert, CircleCheck, Clock3, UserRoundPen } from "lucide-react";
 import { Link } from "react-router-dom";
 import { JobCard } from "../components/jobs/JobCard";
@@ -75,6 +76,8 @@ export default function DashboardPage() {
                 : `${profile.data.degree} · ${profile.data.department} · ${scores.map(([type, score]) => `${type} ${score}`).join(", ")}`}
               action={<Link to="/profile" className="button"><UserRoundPen size={16} /> Profili düzenle</Link>}
             />
+
+            <AlertsPanel />
 
             {profileEmpty && (
               <div className="notice notice-warn">

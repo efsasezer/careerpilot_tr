@@ -323,7 +323,8 @@ def _duplicate_groups(jobs: list[Job]) -> tuple[set[int], dict[int, list[Job]]]:
                 family = [job, *copies.get(job.id, [])]
                 if any(member.source_name == other.source_name for member in family):
                     continue
-                if len(_title_stems(job) & _title_stems(other)) >= 2:
+                # Aynı tarihli iki ayrı pozisyon ilanı (uzman yardımcısı / denetçi yardımcısı) birleştirilmez.
+                if len(_title_stems(job) & _title_stems(other)) >= 2 and all(_same_position(member, other) for member in family):
                     hidden.add(other.id)
                     copies.setdefault(job.id, []).append(other)
     # Aynı ilan kaynaklarda farklı kurum adıyla da yayımlanır: "AFAD", "T.C. İçişleri Bakanlığı Afet ve Acil
@@ -615,6 +616,10 @@ def _build_matches(db: Session, *, full: bool, today: date, cache_key, stored_pr
         manual_links = [
             {"label": d.title or "Ek belge", "url": d.document_url} for d in unread_documents if d.document_url
         ]
+        if not parse_reasons and len((job.description or "").strip()) < 250 and not job_documents:
+            parse_reasons.append("İlan ayrıntısı kaynaktan alınamadı; yalnızca liste bilgisi (başlık ve tarihler) var")
+        if job.source_url:
+            manual_links.insert(0, {"label": f"{job.source_name}: ilanın kendisi", "url": job.source_url})
         for position in decompose_job_positions(job, job_documents, positions_by_document):
             # Birincil kayıtta eksik olan tarih/şehir bilgisi diğer kaynaktaki kopyadan tamamlanır.
             for field in ("application_deadline", "application_start", "city"):

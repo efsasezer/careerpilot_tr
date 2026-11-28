@@ -611,7 +611,10 @@ def test_listing_with_an_unread_attachment_is_never_eligible_and_says_why(client
     item = _item(client, job.id)
     assert item["category"] == "POTANSİYEL OLARAK UYGUN" and item["parse_status"] == "partial"
     assert item["parse_reasons"] == ["Kadro tablosu: Belge/sayfa indirilemedi (kaynak yanıt vermedi)"]
-    assert item["manual_links"] == [{"label": "Kadro tablosu", "url": "https://webdosya.csb.gov.tr/ek.pdf"}]
+    assert item["manual_links"] == [  # elle bakılacak yerler: ilanın kendisi ve okunamayan ek
+        {"label": "SBB Kamu İlanları: ilanın kendisi", "url": "https://kamuilan.sbb.gov.tr/ilan/1"},
+        {"label": "Kadro tablosu", "url": "https://webdosya.csb.gov.tr/ek.pdf"},
+    ]
     assert any(req["name"] == "Belge okuma" and req["status"] == "unknown" for req in item["match"]["requirements"])
 
 
@@ -769,3 +772,20 @@ def test_result_dates_are_extracted_with_their_evidence_sentence():
     assert ("exam", "2026-12-12") in found and ("result", "2027-02-05") in found
     assert "ilan edilecektir" in found[("result", "2027-02-05")]["evidence"]
     assert any(kind == "interview" and day == "2027-01-20" for kind, day in found)
+
+
+def test_same_dated_listings_of_two_positions_stay_apart_when_every_copy_has_dates(db):
+    # Tarama sonrası bütün kopyaların tarihi dolunca "aynı tarih" kuralı Denetçi ilanını Uzman ilanına bağlıyordu.
+    AFAD = "AFET VE ACİL DURUM YÖNETİMİ BAŞKANLIĞI"
+    _source_job(db, "Kariyer Kapısı", f"{AFAD} (AFAD)", f"{AFAD} (AFAD) - Afet ve Acil Durum Yönetimi Uzman Yardımcısı Giriş Sınavı İlanı (2026)", description="Uzman yardımcısı. " * 90)
+    _source_job(db, "Kariyer Kapısı", f"{AFAD} (AFAD)", f"{AFAD} (AFAD) - Afet ve Acil Durum Yönetimi Denetçi Yardımcısı Giriş Sınavı İlanı (2026)", description="Denetçi yardımcısı. " * 70)
+    _source_job(db, "SBB Kamu İlanları", AFAD, "13 AFET VE ACİL DURUM YÖNETİMİ UZMAN YARDIMCISI ALACAK")
+    _source_job(db, "SBB Kamu İlanları", AFAD, "7 AFET VE ACİL DURUM YÖNETİMİ DENETÇİ YARDIMCISI ALACAK")
+    _source_job(db, "İlan.gov.tr", f"T.C. İÇİŞLERİ BAKANLIĞI {AFAD}", "Afet ve Acil Durum Yönetimi Başkanlığı Denetçi Yardımcısı Giriş Sınavı İlanı")
+    _source_job(db, "İlan.gov.tr", f"T.C. İÇİŞLERİ BAKANLIĞI {AFAD}", "Afet ve Acil Durum Yönetimi Başkanlığı Uzman Yardımcısı Giriş Sınavı İlanı")
+    groups = _groups(db)
+    assert len(groups) == 2
+    for group in groups:
+        titles = " | ".join(db.get(Job, source["job_id"]).title for source in group["sources"]).upper()
+        assert ("DENETÇİ" in titles) != ("UZMAN" in titles), titles
+        assert sorted(s["source_name"] for s in group["sources"]) == ["Kariyer Kapısı", "SBB Kamu İlanları", "İlan.gov.tr"]
