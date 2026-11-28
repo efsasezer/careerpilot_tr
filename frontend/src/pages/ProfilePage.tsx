@@ -87,6 +87,8 @@ export default function ProfilePage() {
       experiences: draft.experience_state === "none" ? [] : draft.experiences.filter((item) => item.organization || item.start),
       // Tek alanlı eski sürümlerle uyum: en yüksek düzeydeki kayıt ana öğrenim sayılır.
       degree: top?.level ?? "", department: top?.department ?? "", university: top?.school ?? "",
+      certificates: draft.certificate_state === "none" ? "" : draft.certificates,
+      certificate_state: draft.certificate_state || (draft.certificates.trim() ? "has" : ""),
       kpss_scores: kpss,
     }, { onSuccess: () => setMessage("Profil kaydedildi. İlanlar yeni bilgilere göre yeniden değerlendirildi; elle verdiğiniz kararlar değişmedi.") });
   }
@@ -203,7 +205,16 @@ export default function ProfilePage() {
               <Field label="ALES sınav yılı"><input type="number" min={2000} max={2100} value={draft.ales_year ?? ""} onChange={(event) => set("ales_year", numberOrNull(event.target.value))} /></Field>
               <Field label="Lisans not ortalaması (4'lük)"><input type="number" min={0} max={4} step="0.01" value={draft.gpa ?? ""} onChange={(event) => set("gpa", numberOrNull(event.target.value))} /></Field>
               <Field label="Yabancı dil"><input value={draft.foreign_language} onChange={(event) => set("foreign_language", event.target.value)} placeholder="Örn. İngilizce (B2)" /></Field>
-              <Field label="Sertifikalar" wide help="Virgülle ayırın."><textarea rows={2} value={draft.certificates} onChange={(event) => set("certificates", event.target.value)} /></Field>
+              <Field label="Sertifika / meslek belgesi durumu" wide help="Dalgıç belgesi, özel güvenlik kimlik kartı, ustalık belgesi gibi zorunlu belge isteyen ilanlar buna göre değerlendirilir. “Yok” seçersen bu ilanlar “Uygun değil”, hiç belirtmezsen “Doğrulanmalı” görünür.">
+                <select value={draft.certificate_state || (draft.certificates.trim() ? "has" : "")} onChange={(event) => set("certificate_state", event.target.value as ProfileUpdate["certificate_state"])}>
+                  <option value="">Henüz belirtilmedi</option><option value="has">Sertifikam / belgem var</option><option value="none">Sertifikam / belgem yok</option>
+                </select>
+              </Field>
+              {(draft.certificate_state === "has" || (draft.certificate_state === "" && draft.certificates.trim() !== "")) && (
+                <Field label="Sahip olduğum sertifika ve belgeler" wide help="Virgülle ayırın; ilanda yazdığı adla yazarsan otomatik eşleşir.">
+                  <textarea rows={2} value={draft.certificates} onChange={(event) => set("certificates", event.target.value)} />
+                </Field>
+              )}
               <Field label="Belgeleyebildiğim programlama dilleri" wide help="Bilişim personeli ilanlarında aranır; ilgili değilse boş bırakın.">
                 <textarea rows={2} value={draft.programming_language_evidence} onChange={(event) => set("programming_language_evidence", event.target.value)} />
               </Field>

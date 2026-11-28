@@ -4,8 +4,8 @@ import { useAuth } from "./auth";
 import { DECISION_CATEGORY } from "../../utils/format";
 import type {
   Decision,
-  AccountOverview, DiagnoseReport, SystemStatus, CalendarData, EventInput, JobDetail, ResultsOverview, YlsyOverview, MatchResponse, NotificationList, NotificationSettings,
-  Profile, ProfileUpdate, Source, SyncStatus, Task, TaskInput, Tracking, Verification,
+  AccountOverview, Alert, DiagnoseReport, SystemStatus, CalendarData, EventInput, JobDetail, ResultsOverview, YlsyOverview, MatchResponse, NotificationList, NotificationSettings,
+  Profile, ProfileUpdate, Source, SyncStatus, Task, TaskInput, Verification,
 } from "../../types/api";
 
 interface QueryOptions {
@@ -42,7 +42,7 @@ function useApiMutation<TInput, TResult>(
   });
 }
 
-const JOB_KEYS = ["matches", "job:", "calendar", "notifications"];
+const JOB_KEYS = ["matches", "job:", "calendar", "notifications", "alerts"];
 
 export const useProfile = () => useApiQuery<Profile>("profile", "/profile");
 export const useMatches = () => useApiQuery<MatchResponse>("matches", "/matches");
@@ -66,7 +66,7 @@ export const useUpdateProfile = () =>
 export const useStartSync = () =>
   useApiMutation<void, SyncStatus>(() => ({ path: "/sync", method: "POST" }), ["sync-status"]);
 export const useSetTracking = () =>
-  useApiMutation<{ jobId: number; tracking: Tracking; notes?: string; muted?: boolean }, unknown>(
+  useApiMutation<{ jobId: number; saved?: boolean; applied?: boolean; hidden?: boolean; stage?: "" | "awaiting" | "won" | "lost"; notes?: string; muted?: boolean }, unknown>(
     ({ jobId, ...body }) => ({ path: `/jobs/${jobId}/tracking`, method: "PATCH", body }), JOB_KEYS,
   );
 interface VerificationInput { jobId: number; decision: Decision; position_id?: string; note?: string }
@@ -171,6 +171,17 @@ export const useYlsySync = () =>
   useApiMutation<void, unknown>(() => ({ path: "/ylsy/sync", method: "POST" }), ["ylsy", "notifications", "calendar"]);
 export const useAccountImport = () =>
   useApiMutation<void, unknown>(() => ({ path: "/account/kariyer-kapisi/import", method: "POST" }), ["account"]);
+export const useAccountPaste = () =>
+  useApiMutation<{ section: "applications" | "cancelled" | "exams"; text: string }, unknown>(
+    (body) => ({ path: "/account/kariyer-kapisi/paste", method: "POST", body }), ["account", "alerts", ...JOB_KEYS],
+  );
+export const useAcknowledgeAccount = () =>
+  useApiMutation<number | null, unknown>(
+    (recordId) => ({ path: `/account/applications/acknowledge${recordId === null ? "" : `?record_id=${recordId}`}`, method: "POST" }), ["account", "alerts"],
+  );
+export const useAlerts = () => useApiQuery<{ alerts: Alert[] }>("alerts", "/alerts", { refetchInterval: 5 * 60_000 });
+export const useResultSeen = () =>
+  useApiMutation<number, unknown>((jobId) => ({ path: `/jobs/${jobId}/result-seen`, method: "POST" }), ["alerts", "job:"]);
 
 export const useSystemStatus = () => useApiQuery<SystemStatus>("system-status", "/system/status");
 export const useDiagnose = () =>

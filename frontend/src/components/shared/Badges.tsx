@@ -29,8 +29,8 @@ export function DeadlineChip({ daysLeft, status }: { daysLeft: number | null; st
 
 const DATA_LABEL = {
   read: "Resmî metin okundu",
-  partial: "Ek belge okunamadı",
-  listing_only: "İlan metni okunamadı",
+  partial: "Yarım okundu – ekleri elle kontrol et",
+  listing_only: "Ayrıştırılamadı – elle kontrol gerekli",
   ocr: "OCR ile okundu, kontrol et",
 } as const;
 

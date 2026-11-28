@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Search, X } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { JobCard } from "../components/jobs/JobCard";
+import { AccountApplications } from "../components/shared/AccountApplications";
 import { PageHeader } from "../components/shared/PageHeader";
 import { EmptyState, QueryState } from "../components/shared/QueryState";
 import { useMatches } from "../services/api/hooks";
@@ -10,24 +11,32 @@ import { CATEGORY_LABEL, groupByJob, sortGroups, type JobGroup, DECISION_CATEGOR
 
 const CATEGORIES: MatchCategory[] = ["UYGUN", "POTANSİYEL OLARAK UYGUN", "UYGUN DEĞİL"];
 const PAGE_SIZE = 30;
-type Mode = "all" | "tracked" | "saved" | "applied";
+type Mode = "all" | "tracked" | "saved" | "applied" | "hidden" | "unreadable";
 
 const MODES: Record<Mode, { title: string; description: string; empty: string; keep: (job: MatchedPosition) => boolean }> = {
   all: {
     title: "İlanlar", description: "Bütün kaynaklardaki kamu ilanları, profilinize göre sınıflandırılmış halde.",
-    empty: "Bu filtrelerle ilan bulunamadı", keep: (job) => job.tracking !== "hidden",
+    empty: "Bu filtrelerle ilan bulunamadı", keep: (job) => !job.hidden,
   },
   tracked: {
     title: "Takip listem", description: "Kaydettiğiniz ve başvurduğunuz bütün ilanlar.",
-    empty: "Henüz takip ettiğiniz ilan yok", keep: (job) => !["", "hidden"].includes(job.tracking),
+    empty: "Henüz takip ettiğiniz ilan yok", keep: (job) => job.saved || job.applied,
   },
   saved: {
     title: "Kaydettiklerim", description: "Daha sonra bakmak için kaydettiğiniz ilanlar. Son başvurusu yaklaşınca bildirim alırsınız.",
-    empty: "Kaydettiğiniz ilan yok", keep: (job) => job.tracking === "saved",
+    empty: "Kaydettiğiniz ilan yok", keep: (job) => job.saved,
   },
   applied: {
     title: "Başvurduklarım", description: "Başvurduğunuz ilanlar ve sonuç durumları. Sınav ve sonuç tarihleri takvimde öne çıkar.",
-    empty: "Başvurduğunuz ilan yok", keep: (job) => ["applied", "awaiting", "won", "lost"].includes(job.tracking),
+    empty: "Başvurduğunuz ilan yok", keep: (job) => job.applied,
+  },
+  unreadable: {
+    title: "Okunamayan ilanlar", description: "Metni ya da ekleri otomatik okunamayan ilanlar. Bunlar hiçbir zaman “Uygun” gösterilmez; her birinin nedeni ve elle bakacağınız bağlantı kartta yazar.",
+    empty: "Okunamayan ilan yok", keep: (job) => !job.hidden && job.parse_status !== "ok",
+  },
+  hidden: {
+    title: "İlgilenmediklerim", description: "“İlgilenmiyorum” dediğiniz ilanlar. Genel listede görünmezler; buradan geri alabilirsiniz.",
+    empty: "İlgilenmiyorum dediğiniz ilan yok", keep: (job) => job.hidden,
   },
 };
 
@@ -79,6 +88,7 @@ export default function JobsPage({ mode = "all" }: { mode?: Mode }) {
   return (
     <QueryState isLoading={query.isLoading} error={query.error}>
       <PageHeader title={info.title} description={info.description} />
+      {mode === "applied" && <AccountApplications sections={["applications", "cancelled"]} title="Kariyer Kapısı hesabından aktarılan başvurular" compact />}
 
       {!tracked && (
         <div className="tabs" role="tablist" aria-label="Uygunluk durumu">

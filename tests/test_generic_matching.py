@@ -87,10 +87,12 @@ def test_academic_special_group_and_gender_rows():
     assert not any(item["name"] == "KPSS" for item in generic["requirements"])
     assistant = {"title": "Örnek Üniversitesi — Arş. Gör.", "position": "Arş. Gör.", "position_specific": True,
                  "education_requirement": "İktisat bölümü lisans mezunu olmak. Alanında lisansüstü eğitim yapıyor olmak."}
-    matched = classify_public_job(assistant, candidate())
+    # Lisansüstü öğrencilik şartı lisans mezununun tek başına karşılayamayacağı bir şarttır (gerçek kullanım, Madde 2).
+    assert classify_public_job(assistant, candidate())["category"] == DEGIL
+    matched = classify_public_job(assistant, candidate(degree="Yüksek Lisans"))
     assert matched["category"] == POTANSIYEL and matched["education"]["status"] == "met"
     assert any(item["name"] == "Akademik şartlar" for item in matched["requirements"])
-    assert classify_public_job(assistant, candidate(department="Kimya", faculty=""))["category"] == DEGIL
+    assert classify_public_job(assistant, candidate(degree="Yüksek Lisans", department="Kimya", faculty=""))["category"] == DEGIL
     professor = {"title": "Örnek Üniversitesi — Doçent", "position": "Doçent", "position_specific": True,
                  "education_requirement": "İktisat"}
     assert classify_public_job(professor, candidate())["category"] == DEGIL

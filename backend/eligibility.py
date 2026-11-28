@@ -34,7 +34,7 @@ LEVEL_NAMES = {0: "ilköğretim", 1: "ortaöğretim (lise)", 2: "ön lisans", 3:
 LEVEL_KPSS_TYPE = {1: "P94", 2: "P93", 3: "P3"}
 
 PREFERENCE_MARKERS = (
-    "tercihen", "tercih sebebi", "tercih nedeni", "tercih edilir", "tercih edilecek",
+    "tercihen", "tercih sebebi", "tercih nedeni", "tercih sebep", "tercih neden", "tercih kriter", "tercih edilir", "tercih edilecek",
     "tercih olunur", "avantaj", "puanlamada", "puanlamaya", "dikkate alin",
     "ek puan", "oncelik verilir", "oncelikli olarak",
 )
@@ -118,6 +118,10 @@ def _job_value(job, key, default=""):
 _LIST_MARKER = re.compile(r"^\s*(?:[a-zçğıöşü]{1,2}[\)\.]|\d{1,2}[\)\.\-]|[-•–▪*])\s+", re.I)
 
 
+# "2.2 Tercih Nedenleri", "3 SINAV": numaralı bölüm başlığı; önceki maddeye eklenmez.
+_HEADING_LINE = re.compile(r"^\d{1,2}(?:\.\d{1,2})+\.?\s+\S|^\d{1,2}[.)]?\s+[A-ZÇĞİÖŞÜ]{3,}(?:\s|$)")
+
+
 def reflow_text(text):
     """PDF'den gelen satır sonu kırılmalarını cümle bütünlüğü için birleştirir."""
     lines = [line.rstrip() for line in (text or "").splitlines()]
@@ -133,6 +137,7 @@ def reflow_text(text):
             and len(previous) >= 45
             and not re.search(r"[.;:!?]$", previous)
             and not _LIST_MARKER.match(stripped)
+            and not _HEADING_LINE.match(stripped)
             and not re.match(r"^[^:：]{2,40}[:：]\s*\S", stripped)
         ):
             out[-1] = f"{previous} {stripped}"
@@ -147,6 +152,45 @@ def _sentences(text):
 
 def _is_preference(normalized_sentence):
     return any(marker in normalized_sentence for marker in PREFERENCE_MARKERS)
+
+
+_PREFERENCE_HEADING = re.compile(r"tercih (?:neden|sebep|kriter)|tercih edilecek nitelik|tercih edilen nitelik|aranan tercihi? nitelik")
+_SECTION_HEADING = re.compile(r"^(?:\d{1,2}(?:\.\d{1,2}){0,3}[.)]?|[ivx]{1,4}[.)])\s+\S")
+
+
+@lru_cache(maxsize=512)
+def _preference_section_lines(description: str) -> tuple[str, ...]:
+    inside, lines = False, []
+    for line in (description or "").splitlines():
+        normalized = " ".join(normalize_text(line).split())
+        if not normalized:
+            continue
+        heading = len(normalized) <= 160 and not re.search(r"(?:olmak|bilmek|,|;)\s*\.?$", normalized)
+        if heading and _PREFERENCE_HEADING.search(normalized):
+            inside = True
+            continue
+        if inside and heading and _SECTION_HEADING.match(normalized):
+            inside = False
+        if inside:
+            lines.append(normalized)
+    return tuple(lines)
+
+
+def in_preference_section(description: str, normalized_sentence: str) -> bool:
+    """Cümle bir "Tercih nedenleri / tercih sebepleri" başlığının altındaki maddelerden mi?
+
+    Bu maddeler tek tek "tercih" sözcüğü taşımaz ("İlgili alanda lisansüstü eğitime sahip olmak")
+    ama başlıkları gereği zorunlu şart değildir. Bölüm, bir sonraki numaralı başlıkta biter.
+    """
+    sentence = " ".join(normalized_sentence.split())
+    lines = _preference_section_lines(description)
+    if len(sentence) < 12 or not lines:
+        return False
+    if sentence in " ".join(lines):
+        return True
+    # PDF satır kırılmaları cümleyi bir sonraki başlıkla birleştirebilir: cümlenin büyük bölümü
+    # bölümdeki bir maddeden oluşuyorsa yine o maddedir.
+    return any(len(line) >= 20 and line in sentence and len(line) >= 0.6 * len(sentence) for line in lines)
 
 
 def _has_term(text, term):
@@ -375,6 +419,11 @@ def _education_evidence(job, description, position_specific=False):
         if position_specific:
             # Kadro satırında unvan da bölüm bilgisi taşıyabilir: "Uzman (Mühendislik programları)".
             add(str(_job_value(job, "position", "") or ""))
+            # Satırın "Açıklama / Özel şartlar" hücresi: lisansüstü şartı çoğunlukla burada yazar.
+            # (Kısa bölüm adını içerdiği için tekrar sayılıp atılmasın diye doğrudan eklenir.)
+            conditions = " ".join(str(_job_value(job, "row_conditions", "") or "").split())
+            if conditions and conditions not in evidence:
+                evidence.append(conditions)
             return evidence
 
     for line in description.splitlines():
@@ -387,7 +436,10 @@ def _education_evidence(job, description, position_specific=False):
 
     for sentence in _sentences(reflow_text(description)):
         normalized = normalize_text(sentence)
-        if "mezun" not in normalized and not (
+        if in_preference_section(description, normalized):
+            continue
+        graduate = bool(_GRADUATE.search(normalized) and _LEVEL_VERB.search(normalized))
+        if "mezun" not in normalized and not graduate and not (
             "fakulte" in normalized and re.search(r"bolum|program", normalized)
         ):
             continue
@@ -420,6 +472,72 @@ def _required_levels(text):
     return levels
 
 
+_GRADUATE = re.compile(r"(?:tezli\s+|tezsiz\s+)?yuksek\s*lisans|lisans\s*ustu|lisansustu|doktora|sanatta yeterli[kl]|tipta uzmanlik")
+# Şartı bildiren yüklem: belge listelerindeki "yüksek lisans diploması" gibi satırlar şart değildir.
+_LEVEL_VERB = re.compile(
+    r"(?:yap(?:mis|iyor|makta)|tamamla(?:mis|yan)|bitir(?:mis|en)|mezun\w*|sahip|ogrencisi|ogrenci|al(?:mis|an)|"
+    r"gor(?:mus|uyor|mekte)|kayitli|derecesi\w*|egitimi\w*|ogrenimi\w*)\s*(?:ol(?:mak|masi|malari|anlar|up|an)|bulun(?:mak|masi|anlar)|\.|$)"
+    r"|(?:yapmak|tamamlamak|bitirmek)"
+)
+# "lisans veya yüksek lisans mezunu", "en az lisans": lisans tek başına yeterlidir.
+_BACHELOR_ALTERNATIVE = re.compile(
+    r"(?<!yuksek )(?<!on )lisans\w*\s*(?:mezunu\s*)?(?:,|/|veya|ya da|ve/veya)\s*(?:tezli\s+|tezsiz\s+)?(?:yuksek\s*lisans|lisans\s*ustu|lisansustu|doktora)"
+    r"|(?:yuksek\s*lisans|lisans\s*ustu|lisansustu|doktora)\w*\s*(?:mezunu\s*)?(?:,|/|veya|ya da|ve/veya)\s*(?<!yuksek )lisans(?!\s*ustu)"
+    r"|en az\s+(?:dort yillik\s+)?lisans(?!\s*ustu)"
+)
+_DOCUMENT_LIST = re.compile(r"fotokopi|transkript|diploma\w*\s*(?:veya|ya da|ile|,|ornegi|sureti)|belgesi(?:nin)?\s*(?:ornegi|sureti|asli)|ogrenci belgesi")
+
+
+def _multiple_positions(title: str, text: str) -> bool:
+    count = re.search(r"(?<!\d)(\d{1,4})\s*(?:\(\w+\)\s*)?(?:adet\s+)?(?:\w+\s+){0,4}?(?:alacak|alinacak|alimi|alim)", normalize_text(title))
+    if count and int(count.group(1)) > 1:
+        return True
+    return len(re.findall(r"ars\.?\s*gor|ogr\.?\s*gor|arastirma gorevlisi|ogretim gorevlisi", text)) >= 2 or bool(
+        re.search(r"pozisyonlar|kadrolar|unvanlar", text)
+    )
+
+
+_RANKS = {
+    "ogretim gorevlisi": ("ogretim gorevlisi", "ogretim gorevlileri", "ogr. gor", "ogr.gor", "ogr gor"),
+    "arastirma gorevlisi": ("arastirma gorevlisi", "arastirma gorevlileri", "ars. gor", "ars.gor", "ars gor"),
+}
+
+
+def _ranks_in(normalized: str) -> set[str]:
+    return {rank for rank, words in _RANKS.items() if any(word in normalized for word in words)}
+
+
+def graduate_requirement(sentences, rank_text: str = "") -> tuple[int | None, str]:
+    """Metin lisansüstü öğrenimi ZORUNLU tutuyorsa (4: yüksek lisans, 5: doktora) ve dayanak cümleyi döndürür.
+
+    - "tercih sebebidir / avantajdır / ek puan" cümleleri sayılmaz.
+    - "lisans veya yüksek lisans mezunu" gibi seçenekli ifadelerde lisans yeterlidir; şart sayılmaz.
+    - "yüksek lisans veya doktora" en az yüksek lisans demektir.
+    - "yüksek lisans yapıyor olmak" (öğrencilik) da lisans mezununun tek başına karşılayamayacağı bir şarttır.
+    """
+    found: tuple[int | None, str] = (None, "")
+    own_ranks = _ranks_in(rank_text)
+    for sentence, normalized in sentences:
+        if not _GRADUATE.search(normalized) or _is_preference(normalized):
+            continue
+        # "Araştırma görevlisi kadrolarına başvurularda ..." gibi kurallar yalnızca o unvanı bağlar.
+        scoped = _ranks_in(normalized) if re.search(r"gorevli\w*\s+(?:kadro|icin|basvur)", normalized) else set()
+        if scoped and own_ranks and not scoped & own_ranks:
+            continue
+        if not _LEVEL_VERB.search(normalized) or (_DOCUMENT_LIST.search(normalized) and "olmak" not in normalized):
+            continue
+        if re.search(r"sonra(?:si|ki)?|suresi|sureleri|muaf|ogrenim gorenler(?:in)? .*sayilir", normalized) and not re.search(
+            r"(?:yuksek\s*lisans|doktora)\w*\s+(?:\w+\s+){0,3}(?:yap|tamamla|bitir|mezun|sahip|ogrenci)", normalized
+        ):
+            continue  # "lisans öğreniminden sonra", "lisansüstü eğitim azami süresi dolan" gibi düzenleyici cümleler
+        if _BACHELOR_ALTERNATIVE.search(normalized):
+            continue
+        level = 4 if re.search(r"yuksek\s*lisans|lisans\s*ustu|lisansustu", normalized) else 5
+        if found[0] is None or level < found[0]:
+            found = (level, sentence)
+    return found
+
+
 def _assess_education(candidate, evidence, codes, title="", position="", position_specific=False):
     """(status, açıklama) döndürür. status: met | not_met | unknown."""
     level = degree_level(candidate.get("degree", ""))
@@ -430,6 +548,35 @@ def _assess_education(candidate, evidence, codes, title="", position="", positio
     # Açıkça istenen lisansüstü düzey, genel 4001 gibi lisans kodlarının
     # önüne geçer; lisans mezununu yüksek lisans şartlı ilana uygun sayma.
     levels = _required_levels(text)
+    rank_text = normalize_text(f"{position} {title}")
+    graduate_level, graduate_quote = graduate_requirement(
+        [(sentence, normalize_text(sentence)) for item in evidence for sentence in _sentences(reflow_text(item))], rank_text,
+    )
+    # İlanın kendi kuralı bu unvanı adıyla anıyorsa ("Öğretim görevlisi kadrosuna başvuracak adaylarda en az
+    # tezli yüksek lisans ...") şart bu kadro için kesindir; başka kadro olasılığı aranmaz.
+    rank_rule = bool(graduate_level and _ranks_in(rank_text) & _ranks_in(normalize_text(graduate_quote)))
+    if graduate_level:
+        wanted = LEVEL_NAMES[graduate_level]
+        quote = " ".join(graduate_quote.split())[:300]
+        if level is None:
+            return "unknown", f"İlan en az {wanted} öğrenimi istiyor (“{quote}”); profilde öğrenim düzeyi girilmemiş."
+        # Kadro tablosu ayrıştırılamamış çok kadrolu ilanda şart yalnızca bazı kadrolara ait olabilir:
+        # lisansın yettiği başka bir kadro cümlesi de varsa kesin ret verilmez, doğrulanması istenir.
+        others = [
+            sentence for item in evidence for sentence in _sentences(reflow_text(item))
+            if "mezun" in normalize_text(sentence) and not _GRADUATE.search(normalize_text(sentence))
+        ]
+        if level < graduate_level and not position_specific and not rank_rule and others and _multiple_positions(title, text):
+            return "unknown", (
+                f"İlandaki kadroların en az biri {wanted} öğrenimi istiyor (“{quote}”); lisansın yettiği kadro da olabilir. "
+                "Kadro tablosu satır satır okunamadı; hangi kadronun ne istediği resmî ilandan doğrulanmalı."
+            )
+        if level < graduate_level:
+            return "not_met", (
+                f"İlan en az {wanted} öğrenimi istiyor (“{quote}”); "
+                f"profilinizdeki öğrenim düzeyi {LEVEL_NAMES.get(level, 'daha düşük')}."
+                + (" Lisansüstü öğreniminiz sürüyorsa Profil > Eğitim bölümüne ekleyin." if "yapiyor" in normalize_text(quote) or "ogrenci" in normalize_text(quote) else "")
+            )
     if levels and level is not None and level < min(levels):
         return "not_met", (
             f"İlan en az {LEVEL_NAMES[min(levels)]} mezuniyeti istiyor; "
@@ -615,7 +762,7 @@ def classify_public_job(job, candidate):
 
     mandatory = [
         (sentence, normalized) for sentence, normalized in sentences
-        if not _is_preference(normalized) and applies_to_position(normalized)
+        if not _is_preference(normalized) and not in_preference_section(description, normalized) and applies_to_position(normalized)
     ]
 
     reasons, unknowns, mismatches, requirements = [], [], [], []
@@ -744,13 +891,22 @@ def classify_public_job(job, candidate):
                 add("KPSS yılı", "not_met", f"KPSS sınav yılınız {own_year}; ilan {listed} sonucunu istiyor.", year_quote)
 
     if not academic:
-        _assess_other_requirements(candidate, description, mandatory, normalized_text, add, reference_date)
+        _assess_other_requirements(candidate, description, mandatory, normalized_text, add, reference_date,
+                                   position_norm=position_norm, position_specific=position_specific, title=title)
 
     # OCR ile okunan metin harf/sayı hatası içerebilir: otomatik karar verilmez.
     if _job_value(job, "ocr", False):
         add("Belge okuma", "unknown", (
             "İlan taranmış PDF'ten OCR ile okundu; harf ve sayılar hatalı olabilir. "
             "Şartları resmî PDF'ten kontrol edip elle doğrulayın."
+        ))
+
+    # Ek belgelerinden biri okunamadıysa şartların bir kısmı görülmemiş olabilir: "uygun" denmez.
+    unread = int(_job_value(job, "unread_documents", 0) or 0)
+    if unread and not mismatches:
+        add("Belge okuma", "unknown", (
+            f"İlanın {unread} eki otomatik okunamadı; şartların bir bölümü o belgelerde olabilir. "
+            "Ekleri “Kaynaklar ve belgeler” bölümünden açıp elle kontrol edin."
         ))
 
     # İlan metni okunduysa, aranmayan yaygın şartlar "aranmıyor" olarak ayrıca gösterilir
@@ -859,7 +1015,76 @@ def _parse_month(value):
         return None
 
 
-def _assess_other_requirements(candidate, description, mandatory, normalized_text, add, reference_date=None):
+_GENERIC_DOCUMENTS = re.compile(
+    r"(?:mezuniyet|ogrenim|ogrenci|diploma|denklik|sonuc|kimlik|nufus|askerlik|terhis|saglik|adli sicil|ikamet\w*|hizmet|sgk|"
+    r"calisma|deneyim\w*|tecrube\w*|basvuru|surucu|yabanci dil|dil|yds|engelli\w*|cikis|yerlestirme|muafiyet|"
+    r"gecici mezuniyet|is)\s+(?:durum\w*\s+)?belge\w*|ehliyet\w*|yukarida\w*\s+belge\w*|istenen belge\w*|gerekli belge\w*"
+)
+# Belge adı ile "sahip olmak" yan yana olmalı: "…Dalgıç Belgesine sahip olmak", "…sertifikalarından birine sahip olmak".
+# "İlanda istenen sertifika ve belgelere … sahip olmak" gibi genel göndermeler ya da belge listeleri sayılmaz.
+_CERTIFICATE_REQUIRED = re.compile(
+    r"(?:sertifika\w*|brove\w*|belgesi\w*|belgelerine|belgelerinden|kimlik kart\w*)\s+(?:(?!ve\s|ile\s)\w+\s+){0,3}?(?:sahip ol|sahibi ol|haiz ol)"
+    r"|sertifika\w*\s+(?:\w+\s+){0,2}?(?:zorunlu|sarttir)"
+)
+_COLON_SCOPE = re.compile(r"((?:[a-z]+\s+){0,3}[a-z]+\s*(?:\([^)]{2,40}\))?)\s*:\s")
+_ENUM_ITEM = re.compile(r"^\(?[a-z]{1,2}\)\s")
+_ENUM_SPLIT = re.compile(r"(?:^|(?<=[\s;,:]))\(?([a-zçğıöşü])\)\s+")
+_SCOPE = re.compile(r"([a-z][a-z\s/-]{2,50}?)\s+(?:mesleki\s+)?(?:niteligi|unvani|pozisyonu|kadrosu|bransi)\s+icin\b")
+
+
+def certificate_requirements(mandatory, description="") -> list[dict]:
+    """Zorunlu sertifika / meslek belgesi şartları: dayanak metin, tek tek istenen belgeler ve (varsa) hangi niteliğe ait olduğu.
+
+    Diploma, KPSS sonuç belgesi, sürücü belgesi, dil belgesi gibi ayrıca değerlendirilen ya da herkesin
+    sunduğu belgeler sertifika sayılmaz. Maddeler ("(a) ...", "(b) ...") ayrı satırlarda olsa da birleştirilir.
+    """
+    blocks, seen = [], set()
+    for index, (sentence, normalized) in enumerate(mandatory):
+        cleaned = _GENERIC_DOCUMENTS.sub(" ", normalized)
+        required = _CERTIFICATE_REQUIRED.search(cleaned)
+        if not required:
+            continue
+        if "bilgisayar" in normalized and "bilgisayar dersi" in normalized:
+            continue  # "sertifika veya okulda bilgisayar dersi" seçeneği ayrıca değerlendirilir
+        parts, start = [sentence], index
+        while start > 0 and _ENUM_ITEM.match(mandatory[start][1]) and index - start < 10:
+            start -= 1
+            parts.insert(0, mandatory[start][0])
+        if start == index and index > 0 and re.search(r"(?:[:;]|olarak|asagidaki\w*)\s*$", mandatory[index - 1][1]) and _ENUM_SPLIT.search(sentence):
+            parts.insert(0, mandatory[index - 1][0])
+        quote = " ".join(" ".join(parts).split())
+        key = normalize_text(quote)
+        if key in seen or _is_preference(key):
+            continue
+        seen.add(key)
+        scope_match = _SCOPE.search(key[:260])
+        if scope_match is None:
+            # "Destek Personeli (Kaloriferci): … ustalık belgesine sahip olmak": şart, iki noktadan önceki kadroya aittir.
+            before = key[:key.find(required.group(0)[:20])] if required.group(0)[:20] in key else ""
+            colon = [match for match in _COLON_SCOPE.finditer(before) if re.search(
+                r"personel|memur|isci|tekniker|teknisyen|muhendis|uzman|gorevli|sofor|operator|usta|eleman|\)", match.group(1))]
+            scope_match = colon[-1] if colon else None
+        scope = re.sub(r"^[\d\s().\-]+", "", scope_match.group(1)).strip() if scope_match else ""
+        pieces = _ENUM_SPLIT.split(quote)
+        items = []
+        if len(pieces) >= 5:  # giriş + en az iki madde
+            for label, text in zip(pieces[1::2], pieces[2::2]):
+                text = re.split(r"\s+(?:belgelerine|belgelerinden|sertifikalarına|sertifikalarından|belge ve sertifikalarına)\b", text, maxsplit=1, flags=re.I)[0]
+                text = text.strip(" ,;.")
+                if text:
+                    items.append(f"({label}) {text}")
+        label = quote[scope_match.start(1):scope_match.end(1)] if scope_match and len(quote) == len(key) else scope
+        blocks.append({
+            "quote": quote, "normalized": normalized, "items": items, "scope": scope,
+            "scope_label": re.sub(r"^[\d\s().\-]+", "", label).strip() or scope,
+            "any_of": bool(re.search(r"en az bir|herhangi bir|birine sahip|veya", normalize_text(pieces[0]) if items else key)) and bool(
+                re.search(r"en az bir|herhangi bir|birine sahip", key)),
+        })
+    return blocks
+
+
+def _assess_other_requirements(candidate, description, mandatory, normalized_text, add, reference_date=None,
+                               position_norm="", position_specific=False, title=""):
     reference_date = reference_date or clock.today()
 
     def first(predicate):
@@ -949,10 +1174,7 @@ def _assess_other_requirements(candidate, description, mandatory, normalized_tex
             add("Sürücü belgesi", "not_met", "İlan sürücü belgesi istiyor; profilinizde sürücü belgesi yok.", license_quote)
 
     # ---- Sertifika -------------------------------------------------------
-    cert_pairs = [
-        (sentence, n) for sentence, n in mandatory
-        if "sertifika" in n and re.search(r"zorunlu|sahip olmak|belgelemek|ibraz|en az birine", n)
-    ]
+    cert_pairs = [(sentence, n) for sentence, n in mandatory if "sertifika" in n and "bilgisayar" in n]
     # "Bilgisayar sertifikası VEYA okulda bilgisayar dersi görmüş olmak": iki seçenekten biri yeterlidir.
     computer_option = next(
         (pair for pair in cert_pairs if "bilgisayar" in pair[1] and "veya" in pair[1] and "bilgisayar dersi" in pair[1]), None,
@@ -967,15 +1189,52 @@ def _assess_other_requirements(candidate, description, mandatory, normalized_tex
             add("Bilgisayar belgesi", "met", "Profilinizde bilgisayar sertifikası var.", computer_option[0])
         else:
             add("Bilgisayar belgesi", "unknown", "Bilgisayar sertifikası ya da okulda bilgisayar dersi görmüş olmak isteniyor; transkriptinizden doğrulayın.", computer_option[0])
-    if cert_pairs:
-        quote = cert_pairs[0][0]
-        owned = [normalize_text(c).strip() for c in re.split(r"[,;\n]", str(candidate.get("certificates") or "")) if c.strip()]
-        if not owned:
-            add("Sertifika", "unknown", "Zorunlu sertifika şartı var; profilde sertifika belirtilmemiş.", quote)
-        elif any(cert in n for cert in owned for _, n in cert_pairs):
-            add("Sertifika", "met", "Profildeki sertifika ilanın istediğiyle eşleşiyor.", quote)
+    used = {pair[1] for pair in cert_pairs} if computer_option else set()
+    state = str(candidate.get("certificate_state") or "")
+    owned = [normalize_text(c).strip() for c in re.split(r"[,;\n]", str(candidate.get("certificates") or "")) if len(c.strip()) >= 3]
+    if owned:
+        state = "has"
+    for block in certificate_requirements(mandatory, description):
+        if block["normalized"] in used:
+            continue
+        scope = block["scope"]
+        if scope and position_norm and scope in position_norm:
+            scope = ""  # bu kadro tam da o nitelik: şart doğrudan bağlar
+        elif scope and position_specific:
+            continue  # başka bir niteliğin/kadronun şartı
+        items = block["items"]
+        listed = "; ".join(items) if items else " ".join(block["quote"].split())[:300]
+        any_of = block["any_of"]
+        prefix = f"Yalnızca “{block['scope_label']}” niteliği için: " if scope else ""
+        missing = [item for item in items if not any(name in normalize_text(item) or normalize_text(item) in name for name in owned)]
+        if state == "has" and (not missing or (any_of and len(missing) < len(items)) or (not items and any(name in block["normalized"] for name in owned))):
+            add("Sertifika", "met", f"{prefix}Profildeki sertifika/belge ilanın istediğiyle eşleşiyor ({listed}).", block["quote"])
+        elif state == "has":
+            wanted = "; ".join(missing) if missing else listed
+            add("Sertifika", "unknown", (
+                f"{prefix}İlan şu belgeleri zorunlu tutuyor: {wanted}. Profilinizdeki sertifikalar arasında bu adla kayıt yok; "
+                "sahipseniz profilinize ekleyin, değilseniz bu şartı karşılamıyorsunuz."
+            ), block["quote"])
+        elif state == "none" and not scope and not position_specific and _multiple_positions(title, normalized_text):
+            add("Sertifika", "unknown", (
+                f"İlanın kadrolarından en az biri şu belgeleri zorunlu tutuyor: {listed}. Profilinizde “sertifikam / belgem yok” işaretli; "
+                "bu şartın hangi kadroya ait olduğu kadro tablosundan okunamadı, resmî ilandan doğrulayın."
+            ), block["quote"])
+        elif state == "none" and not scope:
+            add("Sertifika", "not_met", (
+                f"İlan {'şu belgelerden en az birini' if any_of else 'şu belgeleri'} zorunlu tutuyor: {listed}. "
+                "Profilinizde “sertifikam / belgem yok” işaretli."
+            ), block["quote"])
+        elif state == "none":
+            add("Sertifika", "unknown", (
+                f"{prefix}{listed} zorunlu. Profilinizde “sertifikam / belgem yok” işaretli; bu niteliğe uygun değilsiniz. "
+                "İlanın başka nitelikleri varsa onlar için ayrıca doğrulayın."
+            ), block["quote"])
         else:
-            add("Sertifika", "unknown", "Zorunlu sertifika şartı var; profildeki sertifikalarla eşleşme resmî ilandan doğrulanmalı.", quote)
+            add("Sertifika", "unknown", (
+                f"{prefix}Zorunlu belge/sertifika şartı var: {listed}. Profilde sertifika durumu belirtilmemiş "
+                "(Profil > Sertifikalar: sahip olduklarınızı yazın ya da “sertifikam yok” seçin)."
+            ), block["quote"])
 
     # ---- Programlama dili belgeleme --------------------------------------
     if re.search(r"programlama dillerinden en az (?:iki|ikisini|2)", normalized_text):
@@ -1126,6 +1385,8 @@ def build_candidate_profile(stored_profile=None):
         "has_internship": _blank_to_none(get("has_internship")),
         "internship_description": get("internship_description") or "",
         "certificates": _blank_to_none(get("certificates")),
+        # "" = belirtilmedi, "none" = sertifikam yok, "has" = var (adları `certificates` alanında)
+        "certificate_state": get("certificate_state") or "",
         "programming_language_evidence": _blank_to_none(get("programming_language_evidence")),
         "skills": get("skills") or "",
     }

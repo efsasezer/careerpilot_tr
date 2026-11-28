@@ -1,3 +1,4 @@
+import { AlertsPanel } from "../components/shared/AlertsPanel";
 import { ArrowRight, BellRing, CircleAlert, CircleCheck, Clock3, UserRoundPen } from "lucide-react";
 import { Link } from "react-router-dom";
 import { JobCard } from "../components/jobs/JobCard";
@@ -35,13 +36,13 @@ export default function DashboardPage() {
   return (
     <QueryState isLoading={matches.isLoading || profile.isLoading} error={matches.error ?? profile.error}>
       {matches.data && profile.data && (() => {
-        const active = matches.data.jobs.filter((job) => !job.is_expired && job.tracking !== "hidden");
+        const active = matches.data.jobs.filter((job) => !job.is_expired && !job.hidden);
         const groups = groupByJob(active);
         const suitable = groups.filter((group) => group.category === "UYGUN");
         const potential = groups.filter((group) => group.category === "POTANSİYEL OLARAK UYGUN");
         const closing = sortGroups(
           groups.filter((group) => group.category !== "UYGUN DEĞİL" && group.primary.application_status === "Başvuru Açık"
-            && group.primary.days_left !== null && group.primary.days_left <= 7 && group.primary.tracking !== "applied"),
+            && group.primary.days_left !== null && group.primary.days_left <= 7 && !group.primary.applied),
           "deadline",
         );
         const top = sortGroups([...suitable, ...potential], "relevance").slice(0, 6);
@@ -75,6 +76,8 @@ export default function DashboardPage() {
                 : `${profile.data.degree} · ${profile.data.department} · ${scores.map(([type, score]) => `${type} ${score}`).join(", ")}`}
               action={<Link to="/profile" className="button"><UserRoundPen size={16} /> Profili düzenle</Link>}
             />
+
+            <AlertsPanel />
 
             {profileEmpty && (
               <div className="notice notice-warn">

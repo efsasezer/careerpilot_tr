@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 
 from . import config, tls
 from .eligibility import _sentences, is_academic_listing, normalize_text, reflow_text
-from .models import DocumentPosition, Job, JobDocument, JobEvent, ResultAnnouncement, ResultTracking, UserJobState
+from .models import DocumentPosition, Job, JobDocument, JobEvent, ResultAnnouncement, ResultTracking, UserJobState, tracking_of
 from .sources.base import DEFAULT_HEADERS, USER_AGENT, absolute_url, parse_html_page
 
 logger = logging.getLogger(__name__)
@@ -540,7 +540,7 @@ def tracked_jobs(db: Session, today: date) -> list[dict]:
 
     jobs = list(db.scalars(select(Job).where(Job.sector == "public", Job.archived_reason == "")).all())
     hidden, copies = _duplicate_groups(jobs)
-    states = {state.job_id: state.tracking for state in db.scalars(select(UserJobState)).all()}
+    states = {state.job_id: tracking_of(state) for state in db.scalars(select(UserJobState)).all()}
     trackings = {row.job_id: row for row in db.scalars(select(ResultTracking)).all()}
     finals = set(db.scalars(select(ResultAnnouncement.job_id).where(
         ResultAnnouncement.kind.in_(FINAL_KINDS), ResultAnnouncement.match_status == "matched",

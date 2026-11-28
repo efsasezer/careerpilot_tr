@@ -183,6 +183,8 @@ class CandidateProfile(Base):
     has_internship: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     internship_description: Mapped[str] = mapped_column(Text, default="")
     certificates: Mapped[str] = mapped_column(Text, default="")
+    # "" = belirtilmedi, "none" = sertifikam/belgem yok, "has" = var (adları `certificates` alanında)
+    certificate_state: Mapped[str] = mapped_column(String(10), default="")
     programming_language_evidence: Mapped[str] = mapped_column(Text, default="")
     skills: Mapped[str] = mapped_column(Text, default="")
     notes: Mapped[str] = mapped_column(Text, default="")
@@ -227,17 +229,68 @@ class UserSession(Base):
 
 
 class UserJobState(Base):
-    """Kaydet / başvurdum / sonuç bekleniyor / kazandım / olmadı / ilgilenmiyorum ve notlar."""
+    """Kullanıcının ilanla ilgili işaretleri ve notu.
+
+    Kaydet, Başvurdum ve İlgilenmiyorum BİRBİRİNDEN BAĞIMSIZ saklanır: bir ilan aynı anda hem
+    kayıtlı hem başvurulmuş olabilir. `tracking` sütunu eski sürümlerle uyum için tutulur ve bu
+    işaretlerden türetilir; karar kaynağı değildir.
+    """
 
     __tablename__ = "user_job_state"
 
     job_id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    # "" | saved | applied | awaiting | won | lost | hidden
+    # Türetilmiş özet: "" | saved | applied | awaiting | won | lost | hidden
     tracking: Mapped[str] = mapped_column(String(20), default="")
+    saved: Mapped[bool] = mapped_column(Boolean, default=False)
+    applied: Mapped[bool] = mapped_column(Boolean, default=False)
+    hidden: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Başvurunun aşaması (yalnızca applied iken anlamlı): "" | awaiting | won | lost
+    stage: Mapped[str] = mapped_column(String(20), default="")
+    saved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     notes: Mapped[str] = mapped_column(Text, default="")
     # True ise bu ilan için hatırlatma ve bildirim üretilmez.
     muted: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Kullanıcının bu ilanın sonucuna baktığını işaretlediği an ("sonuç tarihi geçti" uyarısını kapatır).
+    result_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime)
+
+    def __init__(self, **values):
+        legacy = values.pop("tracking", "")
+        explicit = any(name in values for name in ("saved", "applied", "hidden", "stage"))
+        values.setdefault("saved", False)
+        values.setdefault("applied", False)
+        values.setdefault("hidden", False)
+        values.setdefault("stage", "")
+        super().__init__(**values)
+        if legacy and not explicit:
+            apply_tracking(self, legacy)
+        self.tracking = tracking_of(self)
+
+
+def tracking_of(state) -> str:
+    """Bağımsız işaretlerden tek sözcüklük özet. Başvuru bir olgudur; gizlense bile öne geçer."""
+    if state is None:
+        return ""
+    if state.applied:
+        return state.stage or "applied"
+    if state.hidden:
+        return "hidden"
+    return "saved" if state.saved else ""
+
+
+def apply_tracking(state, value: str) -> None:
+    """Eski tek değerli takip durumunu bağımsız işaretlere çevirir (eski istemciler ve göç için)."""
+    if value == "saved":
+        state.saved = True
+    elif value in ("applied", "awaiting", "won", "lost"):
+        state.applied, state.stage = True, "" if value == "applied" else value
+    elif value == "hidden":
+        state.hidden = True
+    elif value == "":
+        state.saved = state.applied = state.hidden = False
+        state.stage = ""
+    state.tracking = tracking_of(state)
 
 
 class UserVerification(Base):
@@ -379,7 +432,18 @@ class AccountApplication(Base):
     fingerprint: Mapped[str] = mapped_column(String(64))
     title: Mapped[str] = mapped_column(String(500), default="")
     organization: Mapped[str] = mapped_column(String(300), default="")
+    unit: Mapped[str] = mapped_column(String(300), default="")
+    position: Mapped[str] = mapped_column(String(500), default="")
     status: Mapped[str] = mapped_column(String(200), default="")
+    status_detail: Mapped[str] = mapped_column(Text, default="")
+    # Son değişiklikten önceki durum/sonuç; boşsa kayıt ilk kez aktarılmıştır.
+    previous_status: Mapped[str] = mapped_column(String(200), default="")
+    previous_result: Mapped[str] = mapped_column(String(300), default="")
+    # Durumun/sonucun değiştiğinin (ya da kaydın ilk kez görüldüğünün) fark edildiği an.
+    changed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Kullanıcının bu değişikliği gördüğünü işaretlediği an; boşsa uygulama açılışında öne çıkarılır.
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    source: Mapped[str] = mapped_column(String(10), default="browser")  # browser | paste
     applied_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     exam_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     exam_time: Mapped[str] = mapped_column(String(5), default="")

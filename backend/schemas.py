@@ -42,7 +42,15 @@ class BulkJobCreate(BaseModel):
 
 
 class TrackingUpdate(BaseModel):
-    tracking: str = Field(default="", pattern="^(|saved|applied|awaiting|won|lost|hidden)$")
+    """Yalnızca gönderilen alan değişir; her alan istenen SON değeri taşır (aç/kapa değil), bu yüzden
+    aynı istek art arda gelse de sonuç aynıdır."""
+
+    saved: bool | None = None
+    applied: bool | None = None
+    hidden: bool | None = None
+    stage: str | None = Field(default=None, pattern="^(|awaiting|won|lost)$")
+    # Eski istemciler için tek değerli biçim; gönderilirse bağımsız işaretlere çevrilir.
+    tracking: str | None = Field(default=None, pattern="^(|saved|applied|awaiting|won|lost|hidden)$")
     notes: str | None = Field(default=None, max_length=5000)
     # Bu ilanın hatırlatma ve bildirimlerini kapatır/açar (None: değiştirme).
     muted: bool | None = None
@@ -81,6 +89,7 @@ class ProfileUpdate(BaseModel):
     has_internship: bool | None = None
     internship_description: str = ""
     certificates: str = ""
+    certificate_state: str = Field(default="", pattern="^(|none|has)$")
     programming_language_evidence: str = ""
     skills: str = ""
     notes: str = ""

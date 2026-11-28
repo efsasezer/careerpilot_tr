@@ -1,5 +1,5 @@
 import type { Decision } from "../../types/api";
-import { Bookmark, Building2, CheckCheck, MapPin, UserCheck } from "lucide-react";
+import { Bookmark, Building2, CheckCheck, EyeOff, MapPin, UserCheck } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { CategoryBadge, DataStatusChip, DeadlineChip } from "../shared/Badges";
 import { VerifyButtons } from "./VerifyButtons";
@@ -24,7 +24,6 @@ export function JobCard({ group, onDecision }: { group: JobGroup; onDecision?: (
   const reason = job.match.requirements.find((item) =>
     job.system_category === "UYGUN DEĞİL" ? item.status === "not_met" : job.system_category === "UYGUN" ? item.status === "met" : item.status === "unknown",
   )?.detail ?? job.match.reason;
-  const applied = ["applied", "awaiting", "won", "lost"].includes(job.tracking);
 
   return (
     <article className={`job-card ${job.is_expired ? "job-card-closed" : ""}`}>
@@ -38,12 +37,16 @@ export function JobCard({ group, onDecision }: { group: JobGroup; onDecision?: (
           {job.match.kind === "academic" && <span className="chip">Akademik</span>}
           <DataStatusChip status={job.data_status} />
           {job.cancellation_notice && job.application_status !== "İptal Edildi" && <span className="chip chip-warn">İptal duyurusu var</span>}
-          {job.tracking === "saved" && <span className="chip chip-accent"><Bookmark size={13} aria-hidden /> Kaydedildi</span>}
-          {applied && <span className="chip chip-accent"><CheckCheck size={13} aria-hidden /> {TRACKING_LABEL[job.tracking]}</span>}
+          {job.saved && <span className="chip chip-accent"><Bookmark size={13} aria-hidden /> Kaydedildi</span>}
+          {job.applied && <span className="chip chip-accent"><CheckCheck size={13} aria-hidden /> {TRACKING_LABEL[job.stage || "applied"]}</span>}
+          {job.hidden && <span className="chip"><EyeOff size={13} aria-hidden /> İlgilenmiyorum</span>}
         </div>
         <h3>{multiple ? group.title : job.position}</h3>
         <p className="job-card-org"><Building2 size={15} aria-hidden /> {group.organization}</p>
         <p className="job-card-reason">{reason}</p>
+        {job.parse_reasons.length > 0 && (
+          <p className="job-card-reason job-card-problem">Okunamadı: {job.parse_reasons.slice(0, 2).join(" · ")}{job.parse_reasons.length > 2 ? ` (+${job.parse_reasons.length - 2})` : ""}</p>
+        )}
         {verified && (
           <p className="job-card-decision">
             Sistem: {CATEGORY_LABEL[job.system_category]} · Siz: {DECISION_LABEL[verified.decision]}
@@ -56,7 +59,7 @@ export function JobCard({ group, onDecision }: { group: JobGroup; onDecision?: (
           {job.city && !multiple && <span><MapPin size={13} aria-hidden /> {job.city.split("\n")[0]}</span>}
           {job.kpss_score_type && <span>KPSS {job.kpss_score_type.split("/").slice(0, 3).join(", ")}{job.kpss_score_type.split("/").length > 3 ? "…" : ""}{job.kpss_min_score !== null ? ` · en az ${job.kpss_min_score}` : ""}</span>}
           <span>Son başvuru {formatDate(job.application_deadline, "belirtilmemiş")}</span>
-          <span>{job.source_name.replace(" Kamu Memur Alım İlanları", "").replace(" Kamu İlanları", "").replace(" Genel Müdürlüğü", "")}</span>
+          <span>{job.sources.map((source) => source.source_name.replace(" Kamu Memur Alım İlanları", "").replace(" Kamu İlanları", "").replace(" Genel Müdürlüğü", "")).join(" · ")}</span>
         </div>
       </button>
       {(group.category === "POTANSİYEL OLARAK UYGUN" || jobLevel) && (

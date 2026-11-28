@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
-from . import auth, config, kk_account, results, ylsy
+from . import alerts, auth, config, kk_account, results, ylsy
 from .database import IS_SQLITE, Base, SessionLocal, engine, get_db, storage_status
 from .document_sync import sync_jobs_documents
 from .eligibility import detect_application_status, detect_recruitment_method, parse_kpss_scores
@@ -22,7 +22,7 @@ from .migrate import migrate as run_migrations
 from .models import (
     AccountApplication, Announcement, CandidateProfile, DocumentPosition, Job, JobDocument, JobEvent, Notification,
     ResultAnnouncement, ResultTracking, SourceListing,
-    SourceSyncHistory, UserJobState, UserTask, UserVerification,
+    SourceSyncHistory, UserJobState, UserTask, UserVerification, apply_tracking, tracking_of,
 )
 from .notifications import (
     channel_status, load_settings, process_notifications, refresh_daily, save_settings, send_to_channels,
@@ -352,7 +352,7 @@ def job_detail(job_id: int, db: Session = Depends(get_db)):
         "source_url": job.source_url or None,
         "description": job.description or "",
         "document_review": first.get("document_review"),
-        "tracking": first["tracking"],
+        "tracking": first["tracking"], "saved": first["saved"], "applied": first["applied"], "hidden": first["hidden"], "stage": first["stage"],
         "notes": first["notes"],
         "muted": bool((db.get(UserJobState, job_id) or UserJobState(muted=False)).muted),
         "has_pdf": _has_pdf(db, job),
@@ -429,19 +429,45 @@ def retry_reading(job_id: int, db: Session = Depends(get_db)):
 def update_tracking(job_id: int, payload: TrackingUpdate, db: Session = Depends(get_db)):
     if not db.get(Job, job_id):
         raise HTTPException(status_code=404, detail="İlan bulunamadı")
+    now = clock.now()
     state = db.get(UserJobState, job_id)
     if state is None:
-        state = UserJobState(job_id=job_id, tracking="", notes="", updated_at=clock.now())
+        state = UserJobState(job_id=job_id, notes="", muted=False, updated_at=now)
         db.add(state)
-    state.tracking = payload.tracking
+    if payload.tracking is not None:
+        apply_tracking(state, payload.tracking)
+    # Kaydet ve Başvurdum birbirini etkilemez. "İlgilenmiyorum" ile "Kaydet" ise aynı anda anlamlı
+    # değildir: son basılan geçerli olur. Başvuru bir olgu olduğu için gizlemeyle silinmez.
+    if payload.saved is not None:
+        state.saved = payload.saved
+        if payload.saved:
+            state.hidden = False
+    if payload.hidden is not None:
+        state.hidden = payload.hidden
+        if payload.hidden:
+            state.saved = False
+    if payload.applied is not None:
+        state.applied = payload.applied
+        if not payload.applied:
+            state.stage = ""
+    if payload.stage is not None:
+        state.stage = payload.stage
+        if payload.stage:
+            state.applied = True
+    state.saved_at = (state.saved_at or now) if state.saved else None
+    state.applied_at = (state.applied_at or now) if state.applied else None
+    state.tracking = tracking_of(state)
     if payload.notes is not None:
         state.notes = payload.notes
     if payload.muted is not None:
         state.muted = payload.muted
-    state.updated_at = clock.now()
+    state.updated_at = now
     db.commit()
     invalidate_cache()
-    return {"id": job_id, "tracking": state.tracking, "notes": state.notes, "muted": bool(state.muted)}
+    return {
+        "id": job_id, "tracking": state.tracking, "saved": bool(state.saved), "applied": bool(state.applied),
+        "hidden": bool(state.hidden), "stage": state.stage or "", "notes": state.notes, "muted": bool(state.muted),
+    }
 
 
 @app.delete("/jobs/{job_id}")
@@ -1292,3 +1318,48 @@ def set_account_match(record_id: int, payload: _AccountMatch, db: Session = Depe
     row.match_status = "confirmed" if payload.job_id else "unmatched"
     db.commit()
     return {"id": row.id, "job_id": row.job_id, "match_status": row.match_status}
+
+
+class _AccountPaste(BaseModel):
+    section: str = Field(default="applications", pattern="^(applications|cancelled|exams)$")
+    text: str = Field(min_length=3, max_length=200_000)
+
+
+@app.post("/account/kariyer-kapisi/paste")
+def account_paste(payload: _AccountPaste, db: Session = Depends(get_db)):
+    """Tarayıcı aktarımı çalışmadığında: kullanıcının Kariyer Kapısı tablosundan kopyaladığı satırları aktarır."""
+    summary = kk_account.import_pasted(db, payload.section, payload.text)
+    if not summary.get("stored"):
+        raise HTTPException(status_code=422, detail=summary["sections"][payload.section]["detail"])
+    return summary
+
+
+@app.post("/account/applications/acknowledge")
+def acknowledge_account_changes(record_id: int | None = None, db: Session = Depends(get_db)):
+    """Durumu değişen (ya da ilk kez aktarılan) başvuruyu "gördüm" olarak işaretler; `record_id` yoksa hepsini."""
+    return {"acknowledged": kk_account.acknowledge(db, record_id)}
+
+
+# ============================================================
+# AÇILIŞ UYARILARI
+# ============================================================
+
+@app.post("/jobs/{job_id}/result-seen")
+def mark_result_seen(job_id: int, seen: bool = True, db: Session = Depends(get_db)):
+    """"Sonuç tarihi geçti, kontrol et" uyarısını kapatır (ya da geri açar). Takip işaretlerine dokunmaz."""
+    _public_job(db, job_id)
+    state = db.get(UserJobState, job_id)
+    if state is None:
+        state = UserJobState(job_id=job_id, notes="", muted=False, updated_at=clock.now())
+        db.add(state)
+    state.result_seen_at = clock.now() if seen else None
+    state.updated_at = clock.now()
+    db.commit()
+    invalidate_cache()
+    return {"id": job_id, "result_seen": seen}
+
+
+@app.get("/alerts")
+def list_alerts(db: Session = Depends(get_db)):
+    """Uygulama açıldığında en üstte gösterilecek uyarılar (başvurulan ilanlar ve hesap kayıtları)."""
+    return {"alerts": alerts.build_alerts(db)}

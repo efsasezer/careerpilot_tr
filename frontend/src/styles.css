@@ -475,3 +475,21 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .plain-list { display: grid; gap: 8px; margin: 0 0 14px; padding-left: 18px; color: var(--ink-2); font-size: .93rem; }
 .diagnose-panel { margin-bottom: 20px; }
 .diagnose-panel h2 { font-size: 1rem; }
+
+.link-list-primary a { font-weight: 650; }
+.link-list-primary span { color: var(--accent); font-weight: 600; }
+
+.job-card-problem { color: var(--warn, #9a6700); }
+.plain-list { margin: 6px 0 6px 18px; }
+
+.alerts { margin: 0 0 22px; }
+.alert-list { list-style: none; display: grid; gap: 8px; padding: 0; margin: 8px 0 0; }
+.alert { display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: start; padding: 12px 14px; border: 1px solid var(--line, #e3e3e3); border-left-width: 4px; border-radius: 10px; background: var(--surface, #fff); }
+.alert-high { border-left-color: var(--bad); background: var(--bad-soft); }
+.alert-medium { border-left-color: var(--warn); background: var(--warn-soft); }
+.alert-body p { margin: 2px 0 0; font-size: .92rem; overflow-wrap: anywhere; }
+.alert-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.row-unseen td { background: var(--warn-soft); }
+.hint-warn { color: var(--warn); font-weight: 600; }
+.account-applications { margin-bottom: 22px; }
+@media (max-width: 720px) { .alert { grid-template-columns: auto 1fr; } .alert-actions { grid-column: 1 / -1; justify-content: flex-start; } }

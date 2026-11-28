@@ -22,7 +22,7 @@ karşılaştırır, başvuru/sınav/sonuç tarihlerini takvime işler ve başvur
   kullanılmaz.
 - **Takvim:** “Başvuru takvimi” sayfasında Son başvuru listesi, Ay, Hafta, Gün ve Ajanda
   sekmeleri; kişisel ve tekrarlayan görevler; `.ics` dışa aktarma.
-- **Takip:** Kaydet → Başvurdum → Sonuç bekleniyor → Kazandım / Olmadı, notlar.
+- **Takip:** Kaydet ve Başvurdum birbirinden bağımsız işaretlerdir; başvurunun aşaması (Sonuç bekleniyor / Kazandım / Olmadı) ve notlar ayrıca tutulur.
 - **Taranmış PDF'ler için OCR:** Sistem paketi gerektirmeyen OCR (RapidOCR). OCR ile okunan
   ilan otomatik “Uygun” olmaz; PDF uygulama içinde açılır ve elle doğrulanır.
 - **Uygulama içi bildirimler:** Site açıldığında hesaplanır (bugün/yarın son gün, bugün
@@ -30,13 +30,49 @@ karşılaştırır, başvuru/sınav/sonuç tarihlerini takvime işler ve başvur
 
 ## Kurulum
 
-Gerekenler: Python 3.11+, Node.js 20+.
+Gerekenler: Python 3.11+ ve Node.js 20+ (ikisi de ücretsiz). Başka sistem paketi gerekmez: OCR motoru
+ve tarayıcı aşağıdaki komutlarla proje klasörüne kurulur.
+
+### Windows (PowerShell) — adım adım
+
+1. [python.org](https://www.python.org/downloads/) adresinden Python'u kurun; kurulumda
+   **“Add python.exe to PATH”** kutusunu işaretleyin. [nodejs.org](https://nodejs.org/) adresinden Node.js LTS'i kurun.
+2. PowerShell'i proje klasöründe açın (klasörde boş bir yere Shift + sağ tık → “Terminalde aç”).
+3. Sırayla çalıştırın:
+
+```powershell
+py -3 -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m playwright install chromium
+npm --prefix frontend ci
+```
+
+4. Her şeyin kurulduğunu tek komutla denetleyin:
+
+```powershell
+.venv\Scripts\python -m backend.doctor
+```
+
+Bu komut Python sürümünü, paketleri, Chromium'u (gerçekten açarak), OCR motorunu (deneme görüntüsü
+okutarak), veritabanını, `.env` ayarlarını ve arayüz paketlerini dener; eksik olan her bileşenin altına
+çözüm komutunu yazar. Hiçbir şeyi değiştirmez.
+
+Sık görülen Windows sorunları:
+
+- **“running scripts is disabled”** (PowerShell betik çalıştırmıyor): bir kez
+  `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` çalıştırın.
+- **OCR motoru “DLL load failed”**: “Microsoft Visual C++ 2015-2022 Redistributable (x64)” paketini kurun,
+  sonra `.venv\Scripts\python -m pip install -r requirements.txt` komutunu yineleyin.
+- **Chromium “Executable doesn't exist”**: `.venv\Scripts\python -m playwright install chromium`.
+
+### macOS / Linux
 
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m playwright install chromium   # Kariyer Kapısı ve İlan.gov.tr taraması için
 npm --prefix frontend ci
+.venv/bin/python -m backend.doctor                # kurulum denetimi
 ```
 
 ## Çalıştırma
@@ -48,10 +84,14 @@ Yerel başlatma scripti kaynakları 12 saatte bir otomatik tarar. Bunu değişti
 `.env` içindeki `CAREERPILOT_SYNC_INTERVAL_HOURS` değerini saat olarak ayarlayın; `0`
 otomatik taramayı kapatır. İlk tarama uygulama başladıktan kısa süre sonra çalışır.
 
-Windows PowerShell:
+Windows PowerShell (iki ayrı pencere: biri sunucu, biri arayüz):
 
 ```powershell
 ./scripts/run_api.ps1
+```
+
+```powershell
+npm --prefix frontend run dev
 ```
 
 Sonraki çalıştırmalarda da aynı komutu kullanın. `.env` dosyasını silmeyin; silerseniz
@@ -212,7 +252,34 @@ ve duyuru sayfaları). Başlığında "YLSY" ya da "1416" geçen duyurular eklen
 tabloları okunur; adayın ALES puanı, puan türü, sınav yılı, not ortalaması ve doğum tarihi profilden alınır. Puan türü
 girilmeden uygunluk kararı verilmez.
 
-**Kariyer Kapısı hesabı.** `python -m backend.kk_account` ya da arayüzdeki "Tarayıcıyı aç ve aktar" düğmesi bu bilgisayarda
-görünür bir tarayıcı açar. e-Devlet girişini kullanıcı yapar; şifre okunmaz ve saklanmaz, oturum pencereyle birlikte kapanır.
-Sunucuda (Render, GitHub Actions) çalışmaz ve kendiliğinden yinelenemez. Hesap sayfalarının yapısı yalnızca oturum açıkken
-görülebildiğinden ilk gerçek aktarıma kadar "doğrulanmadı" olarak işaretlidir.
+**Kariyer Kapısı hesabı.** “Kariyer Kapısı hesabım” sayfasındaki “Tarayıcıyı aç ve aktar” düğmesi (ya da
+`python -m backend.kk_account`) bu bilgisayarda görünür bir tarayıcı açar. e-Devlet girişini kullanıcı yapar; şifre
+okunmaz ve saklanmaz, oturum pencereyle birlikte kapanır. Pencere girişin tamamlanması için 10 dakika bekler ve ne
+beklediğini sayfada yazar. Giriş, adres çubuğuna göre değil sayfaya bakılarak anlaşılır (giriş bağlantısı kaybolmuş,
+hesap menüsü görünmüş). Sonuç iletileri ayrıdır: giriş bağlantısına tıklanmadı / e-Devlet'te kalındı / dönüldü ama oturum
+açılmadı / pencere kapatıldı / giriş yapıldı ama bölüm okunamadı. Başvurularım, İptal Edilen Başvurularım ve Sınavlarım
+okunur; “Kurum Bilgisi” hücresi kurum / birim, ilan ve pozisyona ayrılır. Aynı kayıt yinelenmez; durumu ya da sonucu
+değişen kayıt “eski → yeni” olarak ana ekranda en üstte gösterilir. İlan havuzunda karşılığı olmayan başvuru da
+kaybolmaz. Sunucuda çalışmaz ve kendiliğinden yinelenemez; son aktarımdan 7 gün geçince uyarı çıkar.
+Tarayıcı aktarımı çalışmazsa aynı sayfadaki “Yapıştırarak aktar” kutusuna Kariyer Kapısı tablosundaki satırlar
+yapıştırılabilir (`Kurum / Birim – İlan – Pozisyon | Durum | Değerlendirme Sonuçları`).
+Tarayıcıyla aktarım gerçek bir hesapla baştan sona denenene kadar sayfada “doğrulanmadı” olarak işaretlidir.
+
+## Takip işaretleri, uyarılar ve okunamayan ilanlar
+
+- **Kaydet, Başvurdum ve İlgilenmiyorum birbirinden bağımsızdır.** Bir ilan aynı anda hem kayıtlı hem başvurulmuş
+  olabilir; biri diğerini silmez. Kaydet ile İlgilenmiyorum aynı anda olmaz (son basılan geçerlidir). Başvurulan ilan
+  “İlgilenmiyorum” dense de Başvurduklarım'da kalır ve sınav/sonuç uyarıları sürer. Kullanıcının kendi uygunluk kararı
+  (Uygun / Potansiyel uygun / Uygun değil) bunlardan ayrı saklanır.
+- **Ana ekrandaki “Bakman gerekenler”:** başvurulan ilanın sonuç tarihi bugünse, sonuç tarihi geçmiş ve “sonuca
+  baktım” denmemişse, resmî sitede (olası) sonuç duyurusu bulunmuşsa (yayım ve fark edilme zamanıyla), sınav
+  yaklaşıyorsa, hesap kaydının durumu değişmişse ve aktarım eskimişse uyarı çıkar.
+- **Okunamayanlar:** metni ya da eki otomatik okunamayan ilanlar ayrı listelenir, nedeni yazılır (taranmış PDF, ek
+  indirilemedi, sayfada metin yok, dosya açılamadı, ÖSYM kılavuzu) ve elle bakılacak bağlantı verilir. Bu ilanlar
+  hiçbir zaman otomatik “Uygun” gösterilmez. Daha önce indirilemeyen ekler her taramada yeniden denenir.
+- **Öğrenim düzeyi ve sertifika:** yüksek lisans/doktora şartı kadro satırının “özel şartlar” hücresinden de okunur;
+  “tercih sebebi” ifadeleri ve “Tercih nedenleri” başlığı altındaki maddeler zorunlu sayılmaz. Profilde sertifika
+  durumu üç değerlidir (belirtilmedi / yok / var); zorunlu belge isteyen ilan “yok” ise Uygun değil, belirtilmemişse
+  Doğrulanmalı olur ve hangi belgenin istendiği ilan cümlesiyle gösterilir.
+- **Kaynaklar:** aynı ilanın bütün resmî kaynakları ilanda listelenir; Kariyer Kapısı bağlantısı varsa en başta,
+  “Başvuru buradan yapılır” notuyla gösterilir.

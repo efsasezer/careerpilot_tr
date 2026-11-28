@@ -35,6 +35,8 @@ export interface Profile {
   has_internship: boolean | null;
   internship_description: string;
   certificates: string;
+  /** "" = belirtilmedi, "none" = sertifikam/belgem yok, "has" = var */
+  certificate_state: "" | "none" | "has";
   programming_language_evidence: string;
   skills: string;
   notes: string;
@@ -105,7 +107,14 @@ export interface MatchedPosition {
   kpss_score_type: string;
   kpss_min_score: number | null;
   location_match: boolean | null;
+  /** İlanın yayımlandığı bütün resmî kaynaklar; başvuru kaynağı (Kariyer Kapısı) en başta. */
+  sources: Array<{ source_name: string; source_url: string | null; primary: boolean; application: boolean; job_id: number }>;
   tracking: Tracking;
+  /** Bağımsız işaretler: bir ilan aynı anda kayıtlı ve başvurulmuş olabilir. */
+  saved: boolean;
+  applied: boolean;
+  hidden: boolean;
+  stage: "" | "awaiting" | "won" | "lost";
   /** Geçerli kategori: kullanıcının kararı varsa o, yoksa sistemin kararı. */
   category: MatchCategory;
   system_category: MatchCategory;
@@ -113,6 +122,10 @@ export interface MatchedPosition {
   out_of_preference: boolean;
   ocr_confidence: number | null;
   data_status: "read" | "partial" | "listing_only" | "ocr";
+  /** failed: ilan metni okunamadı · partial: ek belge okunamadı · ocr: OCR ile okundu */
+  parse_status: "ok" | "partial" | "failed" | "ocr";
+  parse_reasons: string[];
+  manual_links: Array<{ label: string; url: string }>;
   review_required: boolean;
   cancellation_notice: string;
   basis: { document_title: string; document_url: string; table_row: number } | null;
@@ -232,6 +245,10 @@ export interface JobDetail {
   description: string;
   document_review: { status: string; error: string; documents: OfficialDocument[] } | null;
   tracking: Tracking;
+  saved: boolean;
+  applied: boolean;
+  hidden: boolean;
+  stage: "" | "awaiting" | "won" | "lost";
   notes: string;
   has_pdf: boolean;
   events: JobEvent[];
@@ -387,8 +404,22 @@ export interface AccountRecord {
   section_label: string;
   title: string;
   organization: string;
+  unit: string;
+  position: string;
   status: string;
+  status_detail: string;
   result: string;
+  previous_status: string;
+  previous_result: string;
+  /** İlk aktarımda gelen ve henüz "gördüm" denmemiş kayıt. */
+  is_new: boolean;
+  /** Durumu/sonucu değişen ya da ilk kez aktarılan, henüz "gördüm" denmemiş kayıt. */
+  unseen: boolean;
+  /** "eski durum → yeni durum" ya da yalnızca güncel durum. */
+  change: string;
+  changed_at: string | null;
+  source: "browser" | "paste";
+  first_seen_at: string;
   applied_date: string | null;
   exam_date: string | null;
   exam_time: string;
@@ -402,7 +433,15 @@ export interface AccountRecord {
 export interface AccountOverview {
   verified: boolean;
   last_success: string | null;
-  last_attempt: { at: string; error?: string | null; sections: Record<string, { status: string; count?: number; detail?: string }>; menu?: string[] } | null;
+  last_attempt: {
+    at: string; error?: string | null; error_code?: string | null; phase?: string | null; source?: string; path?: string[];
+    sections: Record<string, { status: string; count?: number; detail?: string; columns?: string[] }>; menu?: string[];
+    stored?: { new: number; updated: number; changed: number; matched: number; needs_review: number; unmatched: number };
+  } | null;
+  days_since_import: number | null;
+  stale: boolean;
+  stale_after_days: number;
+  login_wait_minutes: number;
   running: boolean;
   message: string;
   can_import_here: boolean;
@@ -443,4 +482,17 @@ export interface YlsyOverview {
     guide_date?: string | null; decision?: "eligible" | "not_eligible" | "needs_verification" | "no_fields"; checks?: YlsyCheck[];
     department_codes?: string[]; fields?: YlsyField[]; application?: { start: string; end: string; evidence: string } | null; read_errors?: string[];
   };
+}
+
+export interface Alert {
+  key: string;
+  kind: "account_change" | "result_today" | "result_found" | "exam_soon" | "result_overdue" | "opening_today" | "import_stale";
+  severity: "high" | "medium";
+  title: string;
+  detail: string;
+  job_id: number | null;
+  record_id: number | null;
+  date: string | null;
+  url: string;
+  action: "" | "acknowledge" | "result_seen" | "import";
 }

@@ -18,7 +18,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.schema import CreateIndex
 
-SCHEMA_VERSION = 5  # 5: kalıcı tarama kilidi, hata türü/çıkış ortamı, olay kanıtı alanları
+SCHEMA_VERSION = 6  # 6: bağımsız Kaydet/Başvurdum/İlgilenmiyorum işaretleri, sertifika durumu, başvuru geçmişi
 
 
 def migration_database_path(database_url: str | None = None) -> Path | None:
@@ -130,6 +130,14 @@ def migrate(engine: Engine | None = None) -> dict:
                 "WHERE (COALESCE(j.tracking, '') <> '' OR COALESCE(j.notes, '') <> '') "
                 "AND NOT EXISTS (SELECT 1 FROM user_job_state s WHERE s.job_id = j.id)"
             ))
+        # Tek değerli eski takip durumu, bağımsız işaretlere bir kez çevrilir (sütunlar yeni eklendiyse).
+        if ("user_job_state", "saved") in changes["columns"] and "user_job_state" in existing_tables:
+            for value, assignment in (
+                ("saved", "saved = TRUE"), ("applied", "applied = TRUE"), ("hidden", "hidden = TRUE"),
+                ("awaiting", "applied = TRUE, stage = 'awaiting'"), ("won", "applied = TRUE, stage = 'won'"),
+                ("lost", "applied = TRUE, stage = 'lost'"),
+            ):
+                connection.execute(text(f"UPDATE user_job_state SET {assignment} WHERE tracking = :value"), {"value": value})
         connection.execute(text(
             "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at VARCHAR(40) NOT NULL)"
         ))

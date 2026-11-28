@@ -563,6 +563,8 @@ _GENERIC_COLUMNS = (
     ("requirement", ("nitelik", "nitelig", "ogrenim", "mezuniyet", "aranan sart", "ozel sart", "aranilan", "bolum", "egitim durumu"), ()),
     ("title", ("unvan", "pozisyon", "kadro adi", "meslek"), ("sayisi", "adedi", "kodu")),
     ("city", ("gorev yeri", "atanacag", "calisacagi", "birim", "il/ilce"), ()),
+    # Akademik ilanlarda lisansüstü ve deneyim şartı bu sütunda yazar ("Açıklama", "İlan şartı").
+    ("conditions", ("aciklama", "ilan sarti", "ozel sart", "aranan nitelik", "aranan sart", "nitelik", "sartlar"), ()),
 )
 
 
@@ -609,9 +611,10 @@ def _generic_rows(matrix: list[list[str]], mapping: dict[str, int], start: int, 
         minimum = re.search(r"\d{2,3}(?:[.,]\d+)?", cell(row, "minimum"))
         gender = cell(row, "gender")
         gender_norm = _normalize_header(gender)
-        requirement_text = requirement
+        conditions = cell(row, "conditions")
+        requirement_text = " ".join(filter(None, (requirement, conditions if conditions != requirement else "")))
         if gender and not ("erkek" in gender_norm and "kadin" in gender_norm):
-            requirement_text = f"{requirement} Cinsiyet: {gender}.".strip()
+            requirement_text = f"{requirement_text} Cinsiyet: {gender}.".strip()
         positions.append({
             "row_index": row_offset + len(positions) + 1,
             "position_title": (title or _position_title(requirement))[:250],

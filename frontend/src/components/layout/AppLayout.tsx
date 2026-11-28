@@ -1,4 +1,4 @@
-import { Bell, GraduationCap, KeyRound, Bookmark, BookmarkCheck, CalendarDays, Compass, LayoutDashboard, ListChecks, LogOut, Menu, Radio, RefreshCw, SendHorizontal, Settings, UserRound, X } from "lucide-react";
+import { Bell, GraduationCap, KeyRound, Bookmark, BookmarkCheck, CalendarDays, Compass, EyeOff, FileWarning, LayoutDashboard, ListChecks, LogOut, Menu, Radio, RefreshCw, SendHorizontal, Settings, UserRound, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -11,6 +11,8 @@ const navigation = [
   { to: "/tracked", label: "Takip listem", icon: Bookmark },
   { to: "/saved", label: "Kaydettiklerim", icon: BookmarkCheck },
   { to: "/applied", label: "Başvurduklarım", icon: SendHorizontal },
+  { to: "/hidden", label: "İlgilenmediklerim", icon: EyeOff },
+  { to: "/unreadable", label: "Okunamayanlar", icon: FileWarning },
   { to: "/calendar", label: "Başvuru takvimi", icon: CalendarDays },
   { to: "/ylsy", label: "YLSY duyuruları", icon: GraduationCap },
   { to: "/kariyer-kapisi", label: "Kariyer Kapısı hesabım", icon: KeyRound },
@@ -23,10 +25,11 @@ const navigation = [
 export function AppLayout({ children, onLogout }: { children: ReactNode; onLogout: () => void }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const matches = useMatches();
-  const counts = { "/saved": new Set<number>(), "/applied": new Set<number>() };
+  const counts = { "/saved": new Set<number>(), "/applied": new Set<number>(), "/unreadable": new Set<number>() };
   for (const job of matches.data?.jobs ?? []) {
-    if (job.tracking === "saved") counts["/saved"].add(job.parent_job_id);
-    if (["applied", "awaiting", "won", "lost"].includes(job.tracking)) counts["/applied"].add(job.parent_job_id);
+    if (job.saved) counts["/saved"].add(job.parent_job_id);
+    if (job.applied) counts["/applied"].add(job.parent_job_id);
+    if (!job.hidden && !job.is_expired && job.parse_status !== "ok") counts["/unreadable"].add(job.parent_job_id);
   }
   const notifications = useNotifications();
   const sync = useSyncStatus();
@@ -71,7 +74,7 @@ export function AppLayout({ children, onLogout }: { children: ReactNode; onLogou
               <Icon size={18} strokeWidth={1.8} aria-hidden />
               <span>{label}</span>
               {to === "/notifications" && unread > 0 && <span className="nav-count">{unread > 99 ? "99+" : unread}</span>}
-              {(to === "/saved" || to === "/applied") && counts[to].size > 0 && <span className="nav-count nav-count-soft">{counts[to].size}</span>}
+              {(to === "/saved" || to === "/applied" || to === "/unreadable") && counts[to].size > 0 && <span className="nav-count nav-count-soft">{counts[to].size}</span>}
             </NavLink>
           ))}
         </nav>

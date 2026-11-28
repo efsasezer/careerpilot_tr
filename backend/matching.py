@@ -20,8 +20,8 @@ from .eligibility import (
     normalize_text,
 )
 from .models import (
-    CandidateProfile, DocumentPosition, Job, JobDocument, JobDocumentScan, JobEvent,
-    UserJobState, UserVerification,
+    CandidateProfile, DocumentPosition, Job, JobDocument, JobDocumentScan, JobEvent, SourceListing,
+    UserJobState, UserVerification, tracking_of,
 )
 from .sync import _role_words, organization_key
 
@@ -112,6 +112,7 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
     result, seen = [], {}
     for document, row in rows:
         title = row.position_title or row.education_requirement or "Kadro satırı"
+        conditions = row_conditions(row)
         key = normalize_text("|".join((
             title, row.education_requirement, row.quota, row.kpss_score_type, str(row.kpss_min_score), row.city,
         )))
@@ -130,7 +131,8 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
             "qualification_codes": row.qualification_codes or job.qualification_codes or "",
             # Satırın kendi şartları + bütün pozisyonlar için ortak şartlar; diğer satırların
             # bölümleri bu pozisyona karışmasın diye ilanın tam metni eklenmez.
-            "description": "\n".join(filter(None, (shared_text, row.requirements_text))),
+            "description": "\n".join(filter(None, (shared_text, row.requirements_text, conditions))),
+            "row_conditions": conditions,
             "position_specific": bool(row.education_requirement),
             "source_document_id": document.id,
             "basis": {"document_title": document.title or "Resmî ilan metni", "document_url": document.document_url, "table_row": row.row_index},
@@ -138,6 +140,31 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
             "written_exam_invite_count": row.written_exam_invite_count,
         })
     return result
+
+
+_CONDITION_CELL = re.compile(
+    r"mezun|lisans|doktora|olmak|sahip|belge|sertifika|deneyim|tecrube|yapmis|yapiyor|almis|bilmek|sart"
+)
+
+
+def row_conditions(row: DocumentPosition) -> str:
+    """Kadro satırının tabloda yazan ama bölüm sütununa girmeyen şart hücreleri ("Açıklama", "Özel şartlar").
+
+    Akademik ilan tablolarında lisansüstü şartı bu sütunda yazar; okunmazsa satır yalnızca bölüm adıyla
+    değerlendirilir ve yüksek lisans şartı görülmez.
+    """
+    try:
+        cells = json.loads(row.raw_cells or "{}")
+    except ValueError:
+        return ""
+    known = normalize_text(" ".join((row.requirements_text or "", row.position_title or "", row.city or "")))
+    extra = []
+    for _, value in sorted(cells.items(), key=lambda item: int(item[0]) if str(item[0]).isdigit() else 0):
+        text = " ".join(str(value or "").split())
+        normalized = normalize_text(text)
+        if len(text) >= 25 and _CONDITION_CELL.search(normalized) and normalized not in known:
+            extra.append(text)
+    return " ".join(extra)
 
 
 def _iso(value) -> str | None:
@@ -192,6 +219,31 @@ def _title_stems(job: Job) -> set[str]:
     return {word[:6] for word in words if len(word) >= 5} - _GENERIC_TITLE_STEMS
 
 
+def _stems_of(text: str) -> set[str]:
+    return {word[:6] for word in re.sub(r"[^a-z]+", " ", normalize_text(text or "")).split() if len(word) >= 5}
+
+
+def _same_position(first: Job, second: Job) -> bool:
+    """İki kaynak kaydı aynı pozisyonu mu anlatıyor? "Denetçi Yardımcısı" ile "Uzman Yardımcısı" aynı kurumun
+    aynı tarihli iki AYRI ilanıdır; biri diğerinin sözcüklerini kapsamıyorsa birleştirilmez.
+
+    Karşılaştırma başlığın kurum adından arta kalan sözcükleriyle yapılır. Bazı kaynaklar (İŞKUR) kurum alanına
+    ilan başlığını yazar; o kayıtların "kurum adı" pozisyonu da içerdiği için çıkarılacak sözcük sayılmaz.
+    """
+    organization: set[str] = set()
+    for job in (first, second):
+        if normalize_text(job.organization or "").strip() != normalize_text(job.title or "").strip():
+            organization |= _stems_of(job.organization)
+    one, two = _title_stems(first) - organization, _title_stems(second) - organization
+    if not one or not two:
+        return True  # "42 SÖZLEŞMELİ PERSONEL ALACAK" gibi pozisyon adı taşımayan başlık
+    return one <= two or two <= one
+
+
+def _organization_tokens(job: Job) -> set[str]:
+    return set(re.sub(r"[^a-z0-9]+", " ", normalize_text(f"{job.organization} {job.title}")).split())
+
+
 def _roles_compatible(first: set[str], second: set[str]) -> bool:
     """Bir kaynak "memur", diğeri "zabıta memuru" yazabilir; ikisi aynı ilandır."""
     if first == second:
@@ -214,9 +266,16 @@ def _duplicate_groups(jobs: list[Job]) -> tuple[set[int], dict[int, list[Job]]]:
         if len(members) < 2:
             continue
         clusters: list[list[Job]] = []
+        # Bir kaynak aynı kurumun aynı son başvuru tarihli iki kaydını veriyorsa kurumun o tarihte birden çok
+        # ilanı vardır; yalnızca o durumda kopyalar pozisyon adına bakılarak doğru ilana bağlanır.
+        per_source: dict[tuple, int] = {}
+        for job in members:
+            per_source[(job.source_name, job.application_deadline)] = per_source.get((job.source_name, job.application_deadline), 0) + 1
+        several = {deadline for (_, deadline), count in per_source.items() if count > 1}
         # En ayrıntılı kayıt kümenin birincili olur.
         for job in sorted(members, key=lambda item: (-len(item.description or ""), item.id)):
             roles = _role_words(job.title)
+            candidates = []
             for cluster in clusters:
                 primary = cluster[0]
                 if any(other.source_name == job.source_name for other in cluster):
@@ -229,8 +288,15 @@ def _duplicate_groups(jobs: list[Job]) -> tuple[set[int], dict[int, list[Job]]]:
                         for other in cluster
                     )
                 ):
-                    cluster.append(job)
-                    break
+                    candidates.append(cluster)
+            # Aynı kurumun aynı tarihli birden çok ilanı olabilir (ör. uzman yardımcısı ve denetçi yardımcısı):
+            # kayıt, pozisyonu tutan kümeye eklenir; hiçbiri tutmuyorsa ayrı ilan olarak kalır.
+            if candidates and job.application_deadline not in several and None not in several:
+                candidates[0].append(job)
+                continue
+            fitting = [cluster for cluster in candidates if all(_same_position(job, other) for other in cluster)]
+            if fitting:
+                max(fitting, key=lambda cluster: len(_title_stems(job) & _title_stems(cluster[0]))).append(job)
             else:
                 clusters.append([job])
         for cluster in clusters:
@@ -257,10 +323,86 @@ def _duplicate_groups(jobs: list[Job]) -> tuple[set[int], dict[int, list[Job]]]:
                 family = [job, *copies.get(job.id, [])]
                 if any(member.source_name == other.source_name for member in family):
                     continue
-                if len(_title_stems(job) & _title_stems(other)) >= 2:
+                # Aynı tarihli iki ayrı pozisyon ilanı (uzman yardımcısı / denetçi yardımcısı) birleştirilmez.
+                if len(_title_stems(job) & _title_stems(other)) >= 2 and all(_same_position(member, other) for member in family):
                     hidden.add(other.id)
                     copies.setdefault(job.id, []).append(other)
+    # Aynı ilan kaynaklarda farklı kurum adıyla da yayımlanır: "AFAD", "T.C. İçişleri Bakanlığı Afet ve Acil
+    # Durum Yönetimi Başkanlığı", "Afet ve Acil Durum Yönetimi Başkanlığı (AFAD)". Kurum adı biri diğerinin içinde
+    # geçen, pozisyonu aynı olan ve son başvuru tarihi çelişmeyen farklı kaynak kayıtları da birleştirilir.
+    primaries = [job for job in jobs if job.id not in hidden and job.is_employment and organization_key(job.organization)]
+    for job in sorted(primaries, key=lambda item: (-len(item.description or ""), item.id)):
+        if job.id in hidden:
+            continue
+        for other in primaries:
+            if other.id == job.id or other.id in hidden or organization_key(other.organization) == organization_key(job.organization):
+                continue
+            family = [job, *copies.get(job.id, [])]
+            joining = [other, *copies.get(other.id, [])]
+            if {member.source_name for member in family} & {member.source_name for member in joining}:
+                continue
+            if job.application_deadline and other.application_deadline and job.application_deadline != other.application_deadline:
+                continue
+            # Kurum adı, karşı kümedeki herhangi bir kaydın kurum/başlık metninde bütünüyle geçmeli.
+            def named_in(group, others):
+                tokens = set().union(*(_organization_tokens(item) for item in others))
+                return any(len(key) >= 2 and key <= tokens for key in (set(organization_key(item.organization).split()) for item in group))
+            if not (named_in(family, joining) or named_in(joining, family)):
+                continue
+            shared = max((_title_stems(a) & _title_stems(b) for a in family for b in joining), key=len)
+            dated = bool(job.application_deadline and other.application_deadline)
+            if len(shared) < (2 if dated else 3) or not all(_same_position(a, b) for a in family for b in joining):
+                continue
+            for member in joining:
+                hidden.add(member.id)
+                copies.setdefault(job.id, []).append(member)
+            copies.pop(other.id, None)
     return hidden, copies
+
+
+def reading_problem(error: str, *, scanned: bool = False) -> str:
+    """Okuma hatasını kullanıcıya gösterilecek nedene çevirir (ham hata iletisi yerine)."""
+    text = normalize_text(error or "")
+    if "tercih kilavuzu" in text:
+        return "ÖSYM tercih kılavuzu: binlerce kadro satırı otomatik okunmuyor; kadro ve nitelik kodlarına kılavuzdan bakın"
+    if "kaynak listesinde gorunmuyor" in text:
+        return "İlan kaynaktan kaldırılmış; yeniden okunamıyor"
+    if scanned or "taranmis" in text or "ocr" in text:
+        return "Taranmış (görüntü) PDF: metin içermiyor, OCR ile de okunamadı"
+    if any(word in text for word in ("timeout", "timed out", "zaman asimi", "max retries", "connection", "baglanti")):
+        return "Belge/sayfa indirilemedi (kaynak yanıt vermedi)"
+    if "ssl" in text or "certificate" in text or "sertifika" in text:
+        return "Belge indirilemedi (kaynağın sertifika zinciri doğrulanamadı)"
+    if "403" in text or "erisim" in text or "reddet" in text:
+        return "Kaynak erişimi reddetti"
+    if "ayristirilabilir" in text or "metin yok" in text or "metni bulunamadi" in text:
+        return "Sayfada okunabilir metin yok (içerik ek belgede ya da sayfa sonradan yükleniyor)"
+    if "404" in text or "bulunamadi" in text:
+        return "Belge kaynakta artık yok (bağlantı kırık)"
+    if "100 sayfa" in text or "boyut" in text or "buyuk" in text:
+        return "Belge otomatik okuma sınırını aşıyor"
+    if "basarisiz" in text or "ayristir" in text or "bozuk" in text:
+        return "Dosya açılamadı (bozuk ya da desteklenmeyen biçim)"
+    return "Otomatik okunamadı" + (f" ({' '.join(str(error).split())[:120]})" if error else "")
+
+
+SOURCE_PRIORITY = ("Kariyer Kapısı",)  # başvurunun yapıldığı kaynak listede önce gösterilir
+
+
+def job_sources(job: Job, duplicates: list[Job]) -> list[dict]:
+    """İlanın yayımlandığı BÜTÜN resmî kaynaklar (asıl kayıt dahil), başvuru kaynağı en başta."""
+    entries, seen = [], set()
+    for index, item in enumerate([job, *duplicates]):
+        key = (item.source_name, item.source_url or "")
+        if key in seen:
+            continue
+        seen.add(key)
+        entries.append({
+            "source_name": item.source_name or "Kaynak belirtilmemiş", "source_url": item.source_url or None,
+            "primary": index == 0, "application": item.source_name in SOURCE_PRIORITY, "job_id": item.id,
+        })
+    entries.sort(key=lambda entry: (not entry["application"], not entry["primary"]))
+    return entries
 
 
 DECISION_CATEGORY = {"eligible": "UYGUN", "unsure": "POTANSİYEL OLARAK UYGUN", "not_eligible": "UYGUN DEĞİL"}
@@ -403,6 +545,18 @@ def _build_matches(db: Session, *, full: bool, today: date, cache_key, stored_pr
         ).all():
             positions_by_document.setdefault(row.document_id, []).append(row)
 
+    listing_problems: dict[int, tuple[str, str]] = {}
+    if job_ids:
+        for row in db.execute(
+            select(SourceListing.job_id, SourceListing.status, SourceListing.raw_payload)
+            .where(SourceListing.job_id.in_(job_ids), SourceListing.status.in_(("detail_failed", "unreadable")))
+        ).all():
+            try:
+                error = json.loads(row.raw_payload or "{}").get("error", "")
+            except (ValueError, AttributeError):
+                error = ""
+            listing_problems[row.job_id] = (row.status, error)
+
     hidden, copies = _duplicate_groups(jobs)
     if only_job_ids is not None:
         hidden = set()
@@ -438,14 +592,34 @@ def _build_matches(db: Session, *, full: bool, today: date, cache_key, stored_pr
         also_listed = [
             {"source_name": other.source_name, "source_url": other.source_url or None} for other in duplicates
         ]
+        sources = job_sources(job, duplicates)
         state = states.get(job.id) or next((states[other.id] for other in duplicates if other.id in states), None)
-        tracking = state.tracking if state else ""
+        tracking = tracking_of(state)
+        flags = {
+            "saved": bool(state and state.saved), "applied": bool(state and state.applied),
+            "hidden": bool(state and state.hidden), "stage": (state.stage or "") if state else "",
+        }
         notes = state.notes if state else ""
         job_verifications = verifications.get(job.id, {})
         content_hash, snapshot = job_content_version(job, job_documents, positions_by_document)
         ocr_scores = [d.ocr_confidence for d in job_documents if d.ocr_confidence is not None]
         reference_date = job.application_deadline or job.application_start or today
         unread_documents = [d for d in job_documents if d.status in ("unavailable", "unreadable", "partially_read")]
+        parse_reasons = [
+            f"{d.title or 'Ek belge'}: {reading_problem(d.error, scanned=d.status == 'unreadable')}"
+            if d.status != "partially_read" else f"{d.title or 'Ek belge'}: yalnızca bir bölümü okunabildi"
+            for d in unread_documents
+        ]
+        if job.id in listing_problems and len((job.description or "").strip()) < 250:
+            status_code, error = listing_problems[job.id]
+            parse_reasons.insert(0, "İlan ayrıntısı: " + reading_problem(error, scanned=status_code == "unreadable"))
+        manual_links = [
+            {"label": d.title or "Ek belge", "url": d.document_url} for d in unread_documents if d.document_url
+        ]
+        if not parse_reasons and len((job.description or "").strip()) < 250 and not job_documents:
+            parse_reasons.append("İlan ayrıntısı kaynaktan alınamadı; yalnızca liste bilgisi (başlık ve tarihler) var")
+        if job.source_url:
+            manual_links.insert(0, {"label": f"{job.source_name}: ilanın kendisi", "url": job.source_url})
         for position in decompose_job_positions(job, job_documents, positions_by_document):
             # Birincil kayıtta eksik olan tarih/şehir bilgisi diğer kaynaktaki kopyadan tamamlanır.
             for field in ("application_deadline", "application_start", "city"):
@@ -453,6 +627,7 @@ def _build_matches(db: Session, *, full: bool, today: date, cache_key, stored_pr
                     position[field] = next((getattr(other, field) for other in duplicates if getattr(other, field)), None)
             position["reference_date"] = position["application_deadline"] or reference_date
             position["ocr"] = bool(ocr_scores)
+            position["unread_documents"] = len(unread_documents)
             match = classify_public_job(position, profile)
             record = job_verifications.get(position["sub_id"]) or job_verifications.get("")
             effective = DECISION_CATEGORY[record.decision] if record else match["category"]
@@ -486,6 +661,7 @@ def _build_matches(db: Session, *, full: bool, today: date, cache_key, stored_pr
                 "source_url": position["source_url"],
                 "source_name": position["source_name"],
                 "also_listed": also_listed,
+                "sources": sources,
                 "announcement_date": _iso(job.announcement_date),
                 "application_start": _iso(position["application_start"]),
                 "application_deadline": _iso(deadline),
@@ -509,12 +685,20 @@ def _build_matches(db: Session, *, full: bool, today: date, cache_key, stored_pr
                 "verification": verification,
                 "ocr_confidence": min(ocr_scores) if ocr_scores else None,
                 "tracking": tracking,
+                **flags,
                 # Veri/belge durumu, uygunluk kategorisinden bağımsız gösterilir.
                 "data_status": (
                     "ocr" if ocr_scores
                     else "listing_only" if match["data_quality"] == "listing_only"
                     else "partial" if unread_documents else "read"
                 ),
+                # Okuma durumu: failed = ilan metni okunamadı; partial = ek belge(ler) okunamadı; ocr = OCR ile okundu.
+                "parse_status": (
+                    "failed" if match["data_quality"] == "listing_only"
+                    else "ocr" if ocr_scores else "partial" if unread_documents else "ok"
+                ),
+                "parse_reasons": parse_reasons if (unread_documents or match["data_quality"] == "listing_only") else [],
+                "manual_links": manual_links,
                 "review_required": (
                     (record is None and (match["category"] == "POTANSİYEL OLARAK UYGUN" or match["data_quality"] == "listing_only"))
                     or bool(job.cancellation_notice and not cancelled)
@@ -574,6 +758,7 @@ def job_summaries(matches: dict) -> list[dict]:
             "application_status": item["application_status"],
             "days_left": item["days_left"],
             "tracking": item["tracking"],
+            "saved": item["saved"], "applied": item["applied"], "hidden": item["hidden"], "stage": item["stage"],
             "location_match": item["location_match"],
             "category": item["category"],
             "data_quality": item["match"]["data_quality"],
