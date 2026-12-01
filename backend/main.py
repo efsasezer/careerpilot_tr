@@ -17,7 +17,7 @@ from .database import IS_SQLITE, Base, SessionLocal, engine, get_db, storage_sta
 from .document_sync import sync_jobs_documents
 from .eligibility import detect_application_status, detect_recruitment_method, parse_kpss_scores
 from .events import EVENT_LABELS, task_occurrences
-from .matching import build_matches, invalidate_cache, job_content_version, job_summaries
+from .matching import build_matches, invalidate_cache, job_content_version, job_summaries, refresh_cached_job
 from .migrate import migrate as run_migrations
 from .models import (
     AccountApplication, Announcement, CandidateProfile, DocumentPosition, Job, JobDocument, JobEvent, Notification,
@@ -352,7 +352,7 @@ def job_detail(job_id: int, db: Session = Depends(get_db)):
         "source_url": job.source_url or None,
         "description": job.description or "",
         "document_review": first.get("document_review"),
-        "tracking": first["tracking"], "saved": first["saved"], "applied": first["applied"], "hidden": first["hidden"], "stage": first["stage"],
+        "tracking": first["tracking"], "saved": first["saved"], "applied": first["applied"], "hidden": first["hidden"], "viewed": first["viewed"], "viewed_at": first.get("viewed_at"), "stage": first["stage"],
         "notes": first["notes"],
         "muted": bool((db.get(UserJobState, job_id) or UserJobState(muted=False)).muted),
         "has_pdf": _has_pdf(db, job),
@@ -454,6 +454,9 @@ def update_tracking(job_id: int, payload: TrackingUpdate, db: Session = Depends(
         state.stage = payload.stage
         if payload.stage:
             state.applied = True
+    if payload.viewed is not None:
+        state.viewed = payload.viewed
+        state.viewed_at = (state.viewed_at or now) if payload.viewed else None
     state.saved_at = (state.saved_at or now) if state.saved else None
     state.applied_at = (state.applied_at or now) if state.applied else None
     state.tracking = tracking_of(state)
@@ -463,10 +466,12 @@ def update_tracking(job_id: int, payload: TrackingUpdate, db: Session = Depends(
         state.muted = payload.muted
     state.updated_at = now
     db.commit()
-    invalidate_cache()
+    refresh_cached_job(db, job_id)
     return {
         "id": job_id, "tracking": state.tracking, "saved": bool(state.saved), "applied": bool(state.applied),
-        "hidden": bool(state.hidden), "stage": state.stage or "", "notes": state.notes, "muted": bool(state.muted),
+        "hidden": bool(state.hidden), "viewed": bool(state.viewed),
+        "viewed_at": state.viewed_at.isoformat() if state.viewed_at else None,
+        "stage": state.stage or "", "notes": state.notes, "muted": bool(state.muted),
     }
 
 
@@ -519,7 +524,7 @@ def set_verification(job_id: int, payload: VerificationUpdate, db: Session = Dep
     record.content_snapshot = json.dumps(snapshot, ensure_ascii=False)
     record.job_updated_at = job.updated_at
     db.commit()
-    invalidate_cache()
+    refresh_cached_job(db, job_id)
     return {"job_id": job_id, "position_id": record.position_id, "decision": record.decision}
 
 
@@ -532,7 +537,7 @@ def clear_verification(job_id: int, position_id: str = "", db: Session = Depends
     if record is not None:
         db.delete(record)
         db.commit()
-        invalidate_cache()
+        refresh_cached_job(db, job_id)
     return {"job_id": job_id, "position_id": position_id, "decision": None}
 
 
@@ -547,7 +552,7 @@ def acknowledge_update(job_id: int, db: Session = Depends(get_db)):
         record.content_snapshot = json.dumps(snapshot, ensure_ascii=False)
         record.job_updated_at = job.updated_at
     db.commit()
-    invalidate_cache()
+    refresh_cached_job(db, job_id)
     return {"job_id": job_id, "acknowledged": len(records)}
 
 

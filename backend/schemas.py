@@ -48,6 +48,7 @@ class TrackingUpdate(BaseModel):
     saved: bool | None = None
     applied: bool | None = None
     hidden: bool | None = None
+    viewed: bool | None = None
     stage: str | None = Field(default=None, pattern="^(|awaiting|won|lost)$")
     # Eski istemciler için tek değerli biçim; gönderilirse bağımsız işaretlere çevrilir.
     tracking: str | None = Field(default=None, pattern="^(|saved|applied|awaiting|won|lost|hidden)$")

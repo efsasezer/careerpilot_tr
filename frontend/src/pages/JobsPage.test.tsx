@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import JobsPage from "./JobsPage";
@@ -11,7 +11,7 @@ function position(jobId: number, organization: string, category: MatchCategory, 
     city: null, quota: null, source_url: null, source_name: "SBB Kamu İlanları", also_listed: [], sources: [{ source_name: "SBB Kamu İlanları", source_url: null, primary: true, application: false, job_id: jobId }], announcement_date: null,
     application_start: null, application_deadline: "2099-01-10", days_left: 5, application_status: "Başvuru Açık", is_expired: false,
     employment_type: "", recruitment_method: "", education_requirement: "", qualification_codes: "", kpss_score_type: "P3",
-    kpss_min_score: 70, location_match: null, tracking: "", saved: false, applied: false, hidden: false, stage: "", category, system_category: category, verification: null, out_of_preference: false, ocr_confidence: null, data_status: "read", parse_status: "ok", parse_reasons: [], manual_links: [], review_required: false, cancellation_notice: "", basis: null, notes: "", first_seen: null,
+    kpss_min_score: 70, location_match: null, tracking: "", saved: false, applied: false, hidden: false, viewed: false, stage: "", category, system_category: category, verification: null, out_of_preference: false, ocr_confidence: null, data_status: "read", parse_status: "ok", parse_reasons: [], manual_links: [], review_required: false, cancellation_notice: "", basis: null, notes: "", first_seen: null,
     match: {
       category, reason: "gerekçe", kind: "standard", data_quality: "full", met_conditions: [], failed_conditions: [], unknown_conditions: [],
       general_conditions: [], requirements: [{ name: "Eğitim", status: category === "UYGUN" ? "met" : "not_met", detail: `${organization} eğitim gerekçesi`, evidence: "" }],
@@ -29,16 +29,77 @@ const jobs = [
   position(4, "Kayıtlı Kurum", "UYGUN DEĞİL", { tracking: "saved", saved: true }),
 ];
 
+const mutationMocks = vi.hoisted(() => ({ clear: vi.fn(), clearError: null as Error | null }));
+
 vi.mock("../services/api/hooks", () => {
-  const mutation = () => ({ mutate: () => undefined, isPending: false, error: null });
+  const mutation = () => ({ mutate: (_input: unknown, options?: { onSuccess?: () => void }) => options?.onSuccess?.(), isPending: false, error: null });
   return {
     useMatches: () => ({ data: { jobs, education_opportunities: [] }, isLoading: false, error: null }),
     useSetVerification: mutation,
-    useClearVerification: mutation,
+    useClearVerification: () => ({ mutate: mutationMocks.clear, isPending: false, error: mutationMocks.clearError }),
   };
 });
 
 describe("JobsPage", () => {
+  beforeEach(() => {
+    mutationMocks.clear.mockReset();
+    mutationMocks.clearError = null;
+  });
+
+  it("keeps the undo confirmation visible until it succeeds and reports failures", async () => {
+    jobs.push(position(13, "Geri Alma Kurumu", "POTANSİYEL OLARAK UYGUN"));
+    try {
+      const view = render(<MemoryRouter><JobsPage /></MemoryRouter>);
+      await userEvent.click(screen.getByRole("tab", { name: /Doğrulanmalı/ }));
+      await userEvent.click(screen.getByRole("button", { name: /^Uygun$/ }));
+      expect(screen.getByRole("status")).toHaveTextContent("Uygun olarak işaretlendi");
+
+      await userEvent.click(screen.getByRole("button", { name: /Geri al/ }));
+      expect(screen.getByRole("status")).toHaveTextContent("Uygun olarak işaretlendi");
+
+      mutationMocks.clearError = new Error("Geri alma kaydedilemedi");
+      view.rerender(<MemoryRouter><JobsPage /></MemoryRouter>);
+      expect(within(screen.getByRole("status")).getByRole("alert")).toHaveTextContent("Geri alma kaydedilemedi");
+
+      mutationMocks.clear.mockImplementation((_input, options) => options?.onSuccess?.());
+      await userEvent.click(screen.getByRole("button", { name: /Geri al/ }));
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    } finally {
+      jobs.pop();
+    }
+  });
+
+  it("distinguishes viewed, unviewed potential, and applied listings visually and via filters", async () => {
+    jobs.push(
+      position(10, "Bakılmamış Kurum", "POTANSİYEL OLARAK UYGUN", { viewed: false }),
+      position(11, "İncelenmiş Kurum", "POTANSİYEL OLARAK UYGUN", { viewed: true }),
+      position(12, "Başvurulan Kurum", "UYGUN", { applied: true, viewed: true }),
+    );
+    try {
+      render(<MemoryRouter><JobsPage /></MemoryRouter>);
+
+      // Başvurulan ilan belirgin rozet ve sınıf alır, ve filtrelenebilir
+      const appliedTitle = screen.getByText("Başvurulan Kurum pozisyonu");
+      expect(appliedTitle.closest("article")).toHaveClass("job-card-applied");
+      await userEvent.click(screen.getByLabelText(/Başvurduklarımı gizle/));
+      expect(screen.queryByText("Başvurulan Kurum pozisyonu")).not.toBeInTheDocument();
+
+      // Doğrulanmalı sekmesinde okunan ve okunmayanlar ayrışır
+      await userEvent.click(screen.getByRole("tab", { name: /Doğrulanmalı/ }));
+      const unreadCard = screen.getByText("Bakılmamış Kurum pozisyonu").closest("article")!;
+      const viewedCard = screen.getByText("İncelenmiş Kurum pozisyonu").closest("article")!;
+      expect(unreadCard).toHaveClass("job-card-unread");
+      expect(viewedCard).toHaveClass("job-card-viewed");
+      expect(within(viewedCard).getByText("İncelendi")).toBeInTheDocument();
+      expect(within(unreadCard).getByText("Bakılmadı")).toBeInTheDocument();
+
+      await userEvent.click(screen.getByLabelText(/Yalnızca bakmadıklarım/));
+      expect(screen.getByText("Bakılmamış Kurum pozisyonu")).toBeInTheDocument();
+      expect(screen.queryByText("İncelenmiş Kurum pozisyonu")).not.toBeInTheDocument();
+    } finally {
+      jobs.splice(-3, 3);
+    }
+  });
   it("shows a manually verified listing under its chosen category", async () => {
     jobs.push(position(5, "Elle Kurum", "POTANSİYEL OLARAK UYGUN", {
       category: "UYGUN",

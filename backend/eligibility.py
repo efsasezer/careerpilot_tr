@@ -242,20 +242,23 @@ def _extract_kpss_minimum(job, sentences):
     return None
 
 
+_FIELD_PATTERNS = {
+    "quota": re.compile(r"^\s*(?:Kontenjan|Adet|Kişi Sayısı)\s*[:：]\s*(.+)$", re.I | re.M),
+    "position": re.compile(r"^\s*(?:Pozisyon / unvan|Pozisyon|Ünvan|Unvan)\s*[:：]\s*(.+)$", re.I | re.M),
+    "start_date": re.compile(r"^\s*(?:Başvuru başlangıcı|Başvuru Başlangıç Tarihi)\s*[:：]\s*(.+)$", re.I | re.M),
+}
+
+
+@lru_cache(maxsize=2048)
 def _field_from_description(description, key):
     parsed = _label_values(description)
     if key in parsed:
         return parsed[key]
-    labels = {
-        "quota": ("Kontenjan", "Adet", "Kişi Sayısı"),
-        "position": ("Pozisyon / unvan", "Pozisyon", "Ünvan", "Unvan"),
-        "start_date": ("Başvuru başlangıcı", "Başvuru Başlangıç Tarihi"),
-    }.get(key, ())
-    for line in description.splitlines():
-        for label in labels:
-            match = re.match(rf"^\s*{re.escape(label)}\s*[:：]\s*(.*)$", line, re.I)
-            if match and match.group(1).strip():
-                return match.group(1).strip()
+    pattern = _FIELD_PATTERNS.get(key)
+    if pattern and description:
+        match = pattern.search(description)
+        if match and match.group(1).strip():
+            return match.group(1).strip()
     return ""
 
 
@@ -441,6 +444,8 @@ def _education_evidence(job, description, position_specific=False):
         graduate = bool(_GRADUATE.search(normalized) and _LEVEL_VERB.search(normalized))
         if "mezun" not in normalized and not graduate and not (
             "fakulte" in normalized and re.search(r"bolum|program", normalized)
+        ) and not (
+            "kabul edilen bolum" in normalized and "tablo" in normalized
         ):
             continue
         if any(skip in normalized for skip in ("mezun olunan", "mezuniyetinden sonra", "mezuniyet sonrasi", "mezuniyet tarih")):
@@ -594,9 +599,19 @@ def _assess_education(candidate, evidence, codes, title="", position="", positio
             return "not_met", f"{code} kodu ({label}); öğrenim düzeyiniz {LEVEL_NAMES.get(level, 'farklı')}."
 
     if not text.strip():
-        return _assess_from_title(names, department_label, title, position) or (
-            "unknown", "İlan metninde öğrenim/bölüm şartı bulunamadı; resmî ilandan doğrulanmalı."
-        )
+        # Başlık/pozisyon unvanında açıkça başka bir meslek varsa ret.
+        from_title = _assess_from_title(names, department_label, title, position)
+        if from_title and from_title[0] == "not_met":
+            return from_title
+        pos_title_norm = normalize_text(f"{position} {title}")
+        # Düz memurluk, büro personeli gibi unvanlarda bölüm şartı aranmıyor
+        is_general_role = any(r in pos_title_norm for r in (
+            "buro personeli", "memur", "sekreter", "hizmetli", "destek personeli", "sofor", "santral", "guvenlik"
+        ))
+        if is_general_role:
+            return ("met_no_requirement", "İlanda bölüm şartı aranmıyor; öğrenim düzeyiniz yeterli.")
+        # Bölüm şartı okunamadı: uygunluğu engelleme, bilgi notu ver
+        return ("met_unreadable", "Bölüm şartı okunamadı, ilandan kontrol et.")
 
     # 2. Adayın bölümü ilanda açıkça geçiyor mu?
     if names and any(pattern.search(text) for pattern in _department_patterns(names)):
@@ -772,7 +787,9 @@ def classify_public_job(job, candidate):
             "name": name, "status": status, "detail": detail,
             "evidence": " ".join(str(evidence or "").split())[:420],
         })
-        {"met": reasons, "not_met": mismatches, "unknown": unknowns}[status].append(detail)
+        # "informational" statüsü uygunluk kararını etkilemez (yalnızca bilgi notu).
+        if status in ("met", "not_met", "unknown"):
+            {"met": reasons, "not_met": mismatches, "unknown": unknowns}[status].append(detail)
 
     education_quote = " ".join(education_evidence)[:420]
     reference_date = _job_value(job, "reference_date", None) or clock.today()
@@ -801,17 +818,37 @@ def classify_public_job(job, candidate):
             education_status, education_detail = "not_met", "Öğretim üyesi kadrosu doktora gerektirir; profilinizdeki öğrenim düzeyi yeterli değil."
         else:
             education_status, education_detail = _assess_education(candidate, education_evidence, codes, title, position, position_specific)
-        add("Eğitim", education_status, education_detail, education_quote)
-        if education_status != "not_met":
+        if not has_detail and education_status in ("met_unreadable", "met_no_requirement"):
+            education_status = "unknown"
+            education_detail = "İlanın ayrıntılı şartları henüz okunamadı; yalnızca liste bilgisi var."
+        # met_unreadable → akademik ilanlarda da met sayılır
+        effective_edu_status = "met" if education_status == "met_unreadable" else education_status
+        add("Eğitim", effective_edu_status, education_detail, education_quote)
+        if education_status == "met_unreadable":
+            add("Bölüm şartı notu", "informational", education_detail, education_quote)
+        if effective_edu_status != "not_met":
             add("Akademik şartlar", "unknown", (
                 "Akademik kadro: KPSS aranmaz; ALES, yabancı dil ve (araştırma görevlisi için) lisansüstü öğrencilik "
                 "şartları resmî ilandan doğrulanmalı."
             ))
+        education_status = effective_edu_status
     else:
         education_status, education_detail = _assess_education(candidate, education_evidence, codes, title, position, position_specific)
-        if not has_detail and education_status == "unknown":
+        if not has_detail and education_status in ("met_unreadable", "met_no_requirement"):
+            education_status = "unknown"
             education_detail = "İlanın ayrıntılı şartları henüz okunamadı; yalnızca liste bilgisi var."
-        add("Eğitim", education_status, education_detail, education_quote)
+        if education_status == "met_unreadable":
+            add("Eğitim", "met", "Bölüm şartı okunamadı, ilandan kontrol et.", education_quote)
+            add("Bölüm şartı notu", "informational", "Bölüm şartı okunamadı, ilandan kontrol et.", education_quote)
+            education_status = "met"
+        elif education_status == "met_no_requirement":
+            add("Eğitim", "met", "İlanda bölüm şartı aranmıyor; öğrenim düzeyiniz yeterli.", education_quote)
+            add("Bölüm şartı notu", "informational", "İlanda özel bir bölüm şartı aranmıyor.", education_quote)
+            education_status = "met"
+        else:
+            if not has_detail and education_status == "unknown":
+                education_detail = "İlanın ayrıntılı şartları henüz okunamadı; yalnızca liste bilgisi var."
+            add("Eğitim", education_status, education_detail, education_quote)
 
     for code in codes:
         if code in ANY_PROGRAM_CODES:
@@ -934,7 +971,9 @@ def classify_public_job(job, candidate):
         category = "UYGUN"
         reason = " ".join(reasons) or "İlandaki ayrıştırılabilen tüm zorunlu şartlar profilinizle uyumlu."
 
-    status_label = {"met": "KABUL EDİLİYOR", "not_met": "KABUL EDİLMİYOR", "unknown": "BELİRSİZ"}[education_status]
+    status_label = {"met": "KABUL EDİLİYOR", "not_met": "KABUL EDİLMİYOR", "unknown": "BELİRSİZ"}.get(
+        education_status, "BELİRSİZ"
+    )
     return {
         "category": category,
         "reason": reason,
@@ -1257,10 +1296,32 @@ def _assess_other_requirements(candidate, description, mandatory, normalized_tex
         else:
             add("Cinsiyet", "not_met", f"Kadro yalnızca {label} adaylar için.", f"Cinsiyet: {label}")
 
-    # ---- Boy / kilo (zabıta, itfaiye vb.) --------------------------------
-    body_quote = first(lambda n: re.search(r"\bboy\w*", n) and re.search(r"1[.,]\d{2}\s*(?:m|metre)|\d{3}\s*cm|kilo", n))
-    if body_quote:
-        add("Boy / kilo", "unknown", "İlanda boy-kilo şartı var; resmî ilandan kendi ölçülerinizle doğrulayın.", body_quote)
+    # ---- Boy / kilo (zabıta, itfaiye, İKM vb.) --------------------------------
+    # Cümlede "X pozisyonu için" kalıbı varsa ve ben o pozisyon değilsem → sadece bilgi notu.
+    body_sentences = [
+        (sentence, normalized) for sentence, normalized in mandatory
+        if re.search(r"\bboy\w*", normalized) and re.search(r"1[.,]\d{2}\s*(?:m|metre)|\d{3}\s*cm|kilo", normalized)
+    ]
+    if body_sentences:
+        body_quote = body_sentences[0][0]
+        body_normalized = body_sentences[0][1]
+        # "İnfaz ve Koruma Memuru pozisyonu için ..." gibi başka kadro kapsamını tespit et
+        scoped_body = re.search(
+            r"([\w\s/-]{3,50}?(?:memuru|muhendisi|teknikeri|personeli|gorevlisi))\w*\s+(?:pozisyon\w*\s+)?icin\b",
+            body_normalized,
+        )
+        is_other_position_scope = (
+            scoped_body is not None
+            and position_norm
+            and scoped_body.group(1).strip() not in position_norm
+        )
+        if is_other_position_scope:
+            # Bu şart yalnızca başka bir pozisyona aitse baktığımız kadroda HİÇ GÖSTERME
+            pass
+        else:
+            add("Boy / kilo", "informational",
+                "İlanda boy/kilo şartı var, başvurmadan önce kontrol et.",
+                body_quote)
 
     # ---- Vardiya ---------------------------------------------------------
     shift_quote = first(lambda n: "vardiya" in n)

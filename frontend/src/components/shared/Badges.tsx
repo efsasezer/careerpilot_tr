@@ -40,11 +40,11 @@ export function DataStatusChip({ status, always = false }: { status: keyof typeo
 }
 
 export const STATUS_LABEL: Record<RequirementStatus, string> = {
-  met: "Karşılıyor", not_met: "Karşılamıyor", unknown: "Bilinmiyor", not_required: "Aranmıyor",
+  met: "Karşılıyor", not_met: "Karşılamıyor", unknown: "Bilinmiyor", not_required: "Aranmıyor", informational: "Bilgi notu",
 };
 
 export function StatusDot({ status }: { status: RequirementStatus }) {
   const Icon = status === "met" ? CircleCheck : status === "not_met" ? CircleX : status === "not_required" ? CircleMinus : CircleAlert;
-  const label = STATUS_LABEL[status];
+  const label = STATUS_LABEL[status] ?? status;
   return <Icon size={17} className={`status-${status}`} aria-label={label} />;
 }

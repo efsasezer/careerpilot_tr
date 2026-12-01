@@ -57,7 +57,7 @@ _COLUMNS = (
     ("applied_date", ("basvuru tarihi", "basvuru zamani")),
     ("exam_date", ("sinav tarihi", "sinav zamani", "mulakat tarihi", "tarih")),
     ("exam_place", ("sinav yeri", "sinav adresi", "sinav salonu", "yer")),
-    ("result", ("degerlendirme", "sonuc", "puan", "basari durumu")),
+    ("result", ("degerlendirme", "degerleme", "sonuc", "puan", "basari durumu")),
     ("status", ("durum", "asama")),
 )
 _DATE = re.compile(r"(\d{1,2})[./-](\d{1,2})[./-](20\d{2})")
@@ -119,7 +119,7 @@ def split_status(text: str) -> tuple[str, str]:
     return parts[0], (parts[1] if len(parts) > 1 else "")
 
 
-def normalize_rows(section: str, headers: list[str], rows: list[list[str]]) -> list[dict]:
+def normalize_rows(section: str, headers: list[str], rows: list[list[str]], container_title: str = "") -> list[dict]:
     """Sayfadan okunan tablo satırlarını alanlara çevirir."""
     mapping: dict[int, str] = {}
     used: set[str] = set()
@@ -148,6 +148,8 @@ def normalize_rows(section: str, headers: list[str], rows: list[list[str]]) -> l
             "\n" in (record.get("organization") or "") or _DASH.search(record.get("organization") or "")
         ):
             composite = record.pop("organization")
+        if not composite and not record.get("title") and not record.get("organization") and container_title:
+            composite = container_title
         if composite:
             parsed = parse_info_cell(composite)
             for field in ("organization", "unit", "title", "position"):
@@ -156,9 +158,12 @@ def normalize_rows(section: str, headers: list[str], rows: list[list[str]]) -> l
         for field in ("organization", "unit", "title", "position", "exam_place", "result"):
             record[field] = _clean(record.get(field, ""))
         record["status"], record["status_detail"] = split_status(record.get("status", ""))
-        if not record["title"] and not record["organization"]:
-            continue
         exam_text = record.get("exam_date", "") or ""
+        if not record["title"] and not record["organization"]:
+            if section == "exams" and (exam_text or record["exam_place"] or record["status"]):
+                record["title"] = record["status"] or "Sınav / Mülakat"
+            else:
+                continue
         time_match = _TIME.search(exam_text)
         record["exam_time"] = f"{int(time_match.group(1)):02d}:{time_match.group(2)}" if time_match else ""
         record["applied_date"] = _parse_date(record.get("applied_date", "") or "")
@@ -304,18 +309,62 @@ _STATE_SCRIPT = """() => {
     links: links.map(el => ({text: text(el).slice(0, 80), href: el.getAttribute('href') || ''})).filter(item => item.text),
   };
 }"""
-_TABLES_SCRIPT = """() => [...document.querySelectorAll('table')].map(table => ({
-  headers: [...table.querySelectorAll('thead th')].map(cell => cell.innerText.trim()),
-  rows: [...table.querySelectorAll('tbody tr')].map(row => [...row.querySelectorAll('td')].map(cell => cell.innerText.trim())),
-})).filter(table => table.headers.length)"""
+_TABLES_SCRIPT = """() => {
+  const cellText = (cell) => (cell.innerText || cell.textContent || '').trim();
+  const headerText = (cell) => (cell.innerText || cell.textContent || '').replace(/\\s+/g, ' ').trim();
+  return [...document.querySelectorAll('table')].map(table => {
+    let headers = [...table.querySelectorAll('thead th')].map(headerText);
+    if (!headers.length || headers.every(h => !h)) {
+      const scrollWrap = table.closest('.dataTables_scroll');
+      if (scrollWrap) {
+        const headThs = [...scrollWrap.querySelectorAll('.dataTables_scrollHead table thead th')];
+        if (headThs.length) headers = headThs.map(headerText);
+      }
+    }
+    let containerTitle = '';
+    const card = table.closest('.card, .accordion-item, .panel');
+    if (card && !card.closest('.modal')) {
+      const h = card.querySelector('.card-header, .card-title, .accordion-header, .panel-heading, h2, h3, h4, h5');
+      if (h) containerTitle = (h.innerText || h.textContent || '').trim();
+    }
+    return {
+      headers,
+      isModal: Boolean(table.closest('.modal')),
+      containerTitle,
+      rows: [...table.querySelectorAll('tbody tr')].map(row => [...row.querySelectorAll('td')].map(cellText)),
+    };
+  }).filter(table => table.headers.length);
+}"""
+_CARDS_SCRIPT = """() => {
+  const clean = (el) => (el.innerText || el.textContent || '').trim();
+  return [...document.querySelectorAll('.card, .accordion-item, .list-group-item')]
+    .filter(el => !el.closest('nav, header, footer, aside, .sidebar, .navbar, .modal'))
+    .filter(el => !el.querySelector('input:not([type="hidden"]), select'))
+    .map(el => {
+      const clone = el.cloneNode(true);
+      clone.querySelectorAll('button, .btn, table, nav').forEach(node => node.remove());
+      const head = el.querySelector('.card-header, .card-title, .accordion-header, h2, h3, h4, h5');
+      const badges = [...el.querySelectorAll('.badge, [class*="badge"], [class*="status"], [class*="durum"]')]
+        .map(b => clean(b)).filter(Boolean);
+      return {
+        heading: head ? clean(head) : '',
+        text: (el.innerText || '').trim(),
+        cleanText: (clone.innerText || clone.textContent || '').trim(),
+        badges,
+      };
+    })
+    .filter(card => (card.cleanText || card.text).length >= 20);
+}"""
 # Kişisel içerik değil; sayfa yapısı beklenenden farklıysa teşhis için: kaç tablo/kart var, başlıklar ne.
 _STRUCTURE_SCRIPT = """() => ({
   tables: document.querySelectorAll('table').length,
   cards: document.querySelectorAll('.card').length,
-  headers: [...document.querySelectorAll('table thead th')].map(el => el.innerText.trim().slice(0, 40)).slice(0, 20),
-  headings: [...document.querySelectorAll('h1,h2,h3,h4,h5')].map(el => el.innerText.trim().slice(0, 60)).filter(Boolean).slice(0, 8),
+  table_headers: [...document.querySelectorAll('table')].map(t => [...t.querySelectorAll('thead th')].map(el => (el.innerText || el.textContent || '').trim().slice(0, 40))).slice(0, 8),
+  headers: [...document.querySelectorAll('table thead th')].map(el => (el.innerText || el.textContent || '').trim().slice(0, 40)).slice(0, 20),
+  headings: [...document.querySelectorAll('h1,h2,h3,h4,h5')].map(el => (el.innerText || el.textContent || '').trim().slice(0, 60)).filter(Boolean).slice(0, 8),
 })"""
-_EMPTY_WORDS = ("kayit bulunamadi", "kayit yok", "veri mevcut degil", "veri bulunamadi", "gosterilecek kayit", "bulunmamaktadir", "no data")
+_EMPTY_WORDS = ("kayit bulunamadi", "kayit yok", "veri mevcut degil", "veri bulunamadi", "gosterilecek kayit", "bulunmamaktadir", "no data", "henuz basvuru", "basvurunuz bulunm")
+_LOADING_WORDS = ("yukleniyor", "isleniyor", "loading", "lutfen bekleyiniz")
 _NEXT_PAGE = ".paginate_button.next:not(.disabled), .dt-paging-button.next:not(.disabled), li.next:not(.disabled) a"
 
 LOGIN_MESSAGES = {
@@ -357,19 +406,108 @@ def _session_state(page) -> dict | None:
     return state
 
 
-def _read_tables(page, section: str) -> tuple[list[dict], list[str]]:
+_CARD_SIGNAL = re.compile(
+    r"\b(?:basvuru|onaylan|redded|iptal|bekliyor|tamamlan|incelen|degerlend|degerleme|"
+    r"sinav|mulakat|kazan|giremedi|yerlestir|evrak)\b"
+)
+_CARD_LABELS = (
+    ("organization", ("kurum adi", "kurum", "kurulus")),
+    ("title", ("ilan adi", "ilan basligi", "ilan")),
+    ("position", ("pozisyon", "unvan", "kadro")),
+    ("applied_date", ("basvuru tarihi", "basvuru zamani")),
+    ("exam_date", ("sinav tarihi", "mulakat tarihi", "tarih/saat", "tarih")),
+    ("exam_place", ("sinav yeri", "mulakat yeri", "sinav adresi")),
+    ("result", ("degerlendirme sonucu", "degerlendirme sonuclari", "degerleme sonuclari", "sonuc", "puan")),
+    ("status", ("basvuru durumu", "durum", "asama")),
+)
+
+
+def _parse_cards(section: str, cards: list[dict]) -> list[dict]:
+    """Tablo yerine kart düzeni kullanılan sayfalardan başvuru/sınav kayıtlarını çıkarır."""
+    records = []
+    for card in cards:
+        raw_text = (card.get("cleanText") or card.get("text") or "").strip()
+        norm_all = normalize_text(raw_text)
+        if not raw_text or any(word in norm_all for word in _EMPTY_WORDS):
+            continue
+        lines = [_clean(line) for line in raw_text.splitlines() if _clean(line)]
+        if len(lines) < 2 and not card.get("badges"):
+            continue
+        record: dict = {"section": section, "raw": {"Kart": _clean(raw_text)[:600]}}
+        unlabeled: list[str] = []
+        for line in lines:
+            matched = False
+            if ":" in line or "：" in line:
+                sep = ":" if ":" in line else "："
+                label, val = line.split(sep, 1)
+                label_norm = normalize_text(label)
+                for field, words in _CARD_LABELS:
+                    if field not in record and any(word in label_norm for word in words):
+                        record[field] = val.strip()
+                        matched = True
+                        break
+            if not matched:
+                unlabeled.append(line)
+
+        if not record.get("status") and card.get("badges"):
+            record["status"] = " · ".join(_clean(b) for b in card["badges"] if _clean(b))
+        if not record.get("status"):
+            for line in list(unlabeled):
+                if _CARD_SIGNAL.search(normalize_text(line)):
+                    record["status"] = line
+                    unlabeled.remove(line)
+                    break
+
+        heading = _clean(card.get("heading") or "")
+        info_lines = [line for line in unlabeled if line != record.get("status")]
+        if not record.get("title") and not record.get("organization"):
+            source_info = "\n".join(info_lines[:3]) if len(info_lines) >= 2 else (heading or "\n".join(info_lines))
+            parsed = parse_info_cell(source_info)
+            for field in ("organization", "unit", "title", "position"):
+                if parsed[field]:
+                    record[field] = parsed[field]
+
+        for field in ("organization", "unit", "title", "position", "exam_place", "result"):
+            record[field] = _clean(record.get(field, ""))
+        record["status"], record["status_detail"] = split_status(record.get("status", ""))
+        exam_text = record.get("exam_date", "") or ""
+        record["applied_date"] = _parse_date(record.get("applied_date", "") or norm_all)
+        record["exam_date"] = _parse_date(exam_text)
+        time_match = _TIME.search(exam_text)
+        record["exam_time"] = f"{int(time_match.group(1)):02d}:{time_match.group(2)}" if time_match else ""
+
+        has_identity = bool(record["organization"] or record["title"])
+        has_signal = bool(record["status"] or record["result"] or record["applied_date"] or record["exam_date"] or card.get("badges"))
+        if has_identity and has_signal:
+            records.append(record)
+    return records
+
+
+def _read_tables(page, section: str) -> tuple[list[dict], list[str], list[list[str]]]:
     """Açık sayfadaki tablo(lar)ı, varsa sayfalamayı izleyerek okur."""
-    records, headers, first_rows = [], [], set()
+    records, headers, all_headers, first_rows = [], [], [], set()
     for _ in range(40):
         tables = page.evaluate(_TABLES_SCRIPT)
-        signature = json.dumps([table["rows"][:1] for table in tables], ensure_ascii=False)
+        non_modal = [table for table in tables if not table.get("isModal")]
+        active_tables = non_modal or tables
+        signature = json.dumps([table["rows"][:1] for table in active_tables], ensure_ascii=False)
         if signature in first_rows:
             break  # "sonraki" düğmesi aynı sayfayı gösteriyor
         first_rows.add(signature)
-        for table in tables:
-            headers = table["headers"] or headers
-            rows = [row for row in table["rows"] if len(row) > 1 or not any(word in normalize_text(" ".join(row)) for word in _EMPTY_WORDS)]
-            records.extend(normalize_rows(section, table["headers"], rows))
+        for table in active_tables:
+            if table["headers"] and table["headers"] not in all_headers:
+                all_headers.append(table["headers"])
+            rows = [
+                row for row in table["rows"]
+                if (len(row) > 1 or not any(word in normalize_text(" ".join(row)) for word in _EMPTY_WORDS))
+                and not any(word in normalize_text(" ".join(row)) for word in _LOADING_WORDS)
+            ]
+            parsed = normalize_rows(section, table["headers"], rows, container_title=table.get("containerTitle", ""))
+            if parsed:
+                headers = table["headers"] or headers
+                records.extend(parsed)
+            elif not headers and table["headers"]:
+                headers = table["headers"]
         following = page.locator(_NEXT_PAGE).first
         try:
             if not following.count() or not following.is_visible():
@@ -378,7 +516,7 @@ def _read_tables(page, section: str) -> tuple[list[dict], list[str]]:
             page.wait_for_timeout(1200)
         except Exception:
             break
-    return records, headers
+    return records, headers, all_headers
 
 
 def read_account(on_status=None, login_wait: int = LOGIN_WAIT_SECONDS, *, start_url: str = START_URL, site_host: str = SITE_HOST,
@@ -477,17 +615,38 @@ def read_account(on_status=None, login_wait: int = LOGIN_WAIT_SECONDS, *, start_
                         outcome["error_code"] = "session_ended"
                         outcome["error"] = LOGIN_MESSAGES["session_ended"]
                         return outcome
-                    try:  # tablo satırları sunucudan sonradan gelir
-                        page.wait_for_function("() => document.querySelectorAll('table tbody tr').length > 0", timeout=15000)
+                    try:  # tablo satırları ya da kartlar sunucudan sonradan gelir
+                        page.wait_for_function(
+                            """() => {
+                              const jqIdle = !window.jQuery || window.jQuery.active === 0;
+                              const proc = [...document.querySelectorAll('.dataTables_processing')].some(el => el.offsetParent !== null);
+                              if (!jqIdle || proc) return false;
+                              const rows = [...document.querySelectorAll('table tbody tr')].filter(tr => !tr.closest('.modal'));
+                              const hasRealRow = rows.some(tr => !/yukleniyor|isleniyor|loading|lutfen bekleyiniz/i.test(
+                                (tr.innerText || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')
+                              ));
+                              const cards = [...document.querySelectorAll('.card, .accordion-item')].filter(
+                                el => !el.closest('nav, header, footer, aside, .sidebar, .navbar, .modal') && (el.innerText || '').trim().length >= 30
+                              );
+                              return hasRealRow || cards.length > 0;
+                            }""",
+                            timeout=15000,
+                        )
                     except Exception:
                         pass
-                    records, headers = _read_tables(page, section)
+                    records, headers, all_headers = _read_tables(page, section)
+                    if not records:
+                        cards = page.evaluate(_CARDS_SCRIPT)
+                        records = _parse_cards(section, cards)
                     body = normalize_text(page.inner_text("body")[:30000])
                     empty = any(word in body for word in _EMPTY_WORDS)
-                    status = "ok" if records else "empty" if empty or headers else "unreadable"
+                    status = "ok" if records else "empty" if empty else "unreadable"
                     info = {"status": status, "count": len(records), "columns": headers, "detail": ""}
+                    if len(all_headers) > 1:
+                        info["all_columns"] = all_headers
                     if status == "unreadable":
                         info["detail"] = "Sayfa açıldı ancak tablo bulunamadı; sayfa yapısı beklenenden farklı."
+                    if not records:
                         info["structure"] = page.evaluate(_STRUCTURE_SCRIPT)
                     outcome["sections"][section] = info
                     outcome["records"].extend(records)

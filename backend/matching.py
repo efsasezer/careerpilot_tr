@@ -468,6 +468,112 @@ def invalidate_cache() -> None:
     _CACHE.clear()
 
 
+def refresh_cached_job(db: Session, job_id: int) -> None:
+    """Tek bir ilanın kullanıcı durumu (Kaydet/Başvur/İncelendi) veya doğrulaması değiştiğinde
+    bütün havuzu yeniden hesaplamak yerine önbellekte yalnızca o ilanın satırlarını günceller.
+    """
+    with _BUILD_LOCK:
+        if not _CACHE:
+            return
+        db_url = str(db.get_bind().url)
+        matching_entries = [(key, value) for key, value in _CACHE.items() if key[0] == db_url]
+        if not matching_entries:
+            return
+
+        # Eğer ilan önbellekte birincil kayıt değilse (kopya ise) ya da henüz yoksa güvenli tam temizleme yap.
+        has_job = any(
+            any(item["parent_job_id"] == job_id for item in entry["jobs"])
+            for _, entry in matching_entries
+        )
+        if not has_job:
+            _CACHE.clear()
+            return
+
+        job = db.get(Job, job_id)
+        if job is None:
+            _CACHE.clear()
+            return
+        state = db.get(UserJobState, job_id)
+        tracking = tracking_of(state)
+        flags = {
+            "saved": bool(state and state.saved),
+            "applied": bool(state and state.applied),
+            "hidden": bool(state and state.hidden),
+            "viewed": bool(state and state.viewed),
+            "stage": (state.stage or "") if state else "",
+        }
+        viewed_at = _iso(state.viewed_at) if state and state.viewed_at else None
+        notes = state.notes if state else ""
+
+        job_verifications = {
+            record.position_id: record
+            for record in db.scalars(select(UserVerification).where(UserVerification.job_id == job_id)).all()
+        }
+        content_hash, snapshot = ("", {})
+        if job_verifications:
+            docs = list(db.scalars(select(JobDocument).where(JobDocument.job_id == job_id).order_by(JobDocument.id)).all())
+            pos_by_doc: dict[int, list[DocumentPosition]] = {}
+            if docs:
+                for row in db.scalars(
+                    select(DocumentPosition)
+                    .where(DocumentPosition.document_id.in_([d.id for d in docs]))
+                    .order_by(DocumentPosition.document_id, DocumentPosition.row_index)
+                ).all():
+                    pos_by_doc.setdefault(row.document_id, []).append(row)
+            content_hash, snapshot = job_content_version(job, docs, pos_by_doc)
+
+        stored_profile = db.get(CandidateProfile, 1)
+        new_version = _data_version(db, stored_profile)
+        cancelled = job.status == "İptal edildi"
+
+        for old_key, cached in matching_entries:
+            new_jobs = []
+            counts = {"UYGUN": 0, "POTANSİYEL OLARAK UYGUN": 0, "UYGUN DEĞİL": 0}
+            for item in cached["jobs"]:
+                if item["parent_job_id"] == job_id:
+                    record = job_verifications.get(item["id"]) or job_verifications.get("")
+                    effective = DECISION_CATEGORY[record.decision] if record else item["system_category"]
+                    verification = None
+                    if record:
+                        stale = bool(record.content_hash) and record.content_hash != content_hash
+                        verification = {
+                            "decision": record.decision,
+                            "scope": "position" if record.position_id else "job",
+                            "note": record.note,
+                            "verified_at": record.verified_at.isoformat(timespec="minutes") if record.verified_at else None,
+                            "stale": stale,
+                            "changes": content_changes(record.content_snapshot, snapshot) if stale else [],
+                        }
+                    review_required = (
+                        (record is None and (item["system_category"] == "POTANSİYEL OLARAK UYGUN" or item["match"]["data_quality"] == "listing_only"))
+                        or bool(job.cancellation_notice and not cancelled)
+                        or bool(verification and verification["stale"])
+                    )
+                    updated_item = {
+                        **item,
+                        "category": effective,
+                        "verification": verification,
+                        "tracking": tracking,
+                        **flags,
+                        "viewed_at": viewed_at,
+                        "notes": notes,
+                        "review_required": review_required,
+                    }
+                    new_jobs.append(updated_item)
+                    counts[effective] += 1
+                else:
+                    new_jobs.append(item)
+                    counts[item["category"]] += 1
+
+            new_key = (old_key[0], old_key[1], old_key[2], new_version)
+            _CACHE.pop(old_key, None)
+            _CACHE[new_key] = {
+                **cached,
+                "counts": {"total": len(new_jobs), **counts, "education_count": cached["counts"].get("education_count", 0)},
+                "jobs": new_jobs,
+            }
+
+
 def _data_version(db: Session, profile) -> tuple:
     """Eşleştirme sonucunu etkileyen verinin ucuz bir parmak izi (önbellek anahtarı)."""
     jobs = db.execute(select(func.count(Job.id), func.max(Job.updated_at), func.max(Job.created_at), func.max(Job.id))).one()
@@ -597,11 +703,13 @@ def _build_matches(db: Session, *, full: bool, today: date, cache_key, stored_pr
         tracking = tracking_of(state)
         flags = {
             "saved": bool(state and state.saved), "applied": bool(state and state.applied),
-            "hidden": bool(state and state.hidden), "stage": (state.stage or "") if state else "",
+            "hidden": bool(state and state.hidden), "viewed": bool(state and state.viewed),
+            "stage": (state.stage or "") if state else "",
         }
+        viewed_at = _iso(state.viewed_at) if state and state.viewed_at else None
         notes = state.notes if state else ""
         job_verifications = verifications.get(job.id, {})
-        content_hash, snapshot = job_content_version(job, job_documents, positions_by_document)
+        content_hash, snapshot = job_content_version(job, job_documents, positions_by_document) if job_verifications else ("", {})
         ocr_scores = [d.ocr_confidence for d in job_documents if d.ocr_confidence is not None]
         reference_date = job.application_deadline or job.application_start or today
         unread_documents = [d for d in job_documents if d.status in ("unavailable", "unreadable", "partially_read")]
@@ -686,6 +794,7 @@ def _build_matches(db: Session, *, full: bool, today: date, cache_key, stored_pr
                 "ocr_confidence": min(ocr_scores) if ocr_scores else None,
                 "tracking": tracking,
                 **flags,
+                "viewed_at": viewed_at,
                 # Veri/belge durumu, uygunluk kategorisinden bağımsız gösterilir.
                 "data_status": (
                     "ocr" if ocr_scores
