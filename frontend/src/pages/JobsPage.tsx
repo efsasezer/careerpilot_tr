@@ -1,13 +1,13 @@
 import { useMemo, useState } from "react";
-import { Search, X } from "lucide-react";
+import { Search, Undo2, X } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { JobCard } from "../components/jobs/JobCard";
 import { AccountApplications } from "../components/shared/AccountApplications";
 import { PageHeader } from "../components/shared/PageHeader";
 import { EmptyState, QueryState } from "../components/shared/QueryState";
-import { useMatches } from "../services/api/hooks";
-import type { MatchCategory, MatchedPosition } from "../types/api";
-import { CATEGORY_LABEL, groupByJob, sortGroups, type JobGroup, DECISION_CATEGORY } from "../utils/format";
+import { useClearVerification, useMatches } from "../services/api/hooks";
+import type { Decision, MatchCategory, MatchedPosition } from "../types/api";
+import { CATEGORY_LABEL, groupByJob, sortGroups, type JobGroup, DECISION_CATEGORY, DECISION_LABEL } from "../utils/format";
 
 const CATEGORIES: MatchCategory[] = ["UYGUN", "POTANSİYEL OLARAK UYGUN", "UYGUN DEĞİL"];
 const PAGE_SIZE = 30;
@@ -42,6 +42,7 @@ const MODES: Record<Mode, { title: string; description: string; empty: string; k
 
 export default function JobsPage({ mode = "all" }: { mode?: Mode }) {
   const query = useMatches();
+  const clearVerification = useClearVerification();
   const [params, setParams] = useSearchParams();
   const tracked = mode !== "all";
   const requested = params.get("durum") as MatchCategory | null;
@@ -51,15 +52,18 @@ export default function JobsPage({ mode = "all" }: { mode?: Mode }) {
   const [status, setStatus] = useState(tracked ? "all" : "active");
   const [onlyPreferred, setOnlyPreferred] = useState(false);
   const [hideAcademic, setHideAcademic] = useState(false);
+  const [onlyUnread, setOnlyUnread] = useState(false);
+  const [hideApplied, setHideApplied] = useState(false);
   const [order, setOrder] = useState<"relevance" | "deadline" | "newest">("deadline");
   const [limit, setLimit] = useState(PAGE_SIZE);
+  const [lastDecision, setLastDecision] = useState<{ jobId: number; title: string; decision: Decision } | null>(null);
   const info = MODES[mode];
 
   const all = query.data?.jobs ?? [];
   const sources = useMemo(() => [...new Set(all.map((job) => job.source_name))].sort(), [all]);
   const hasPreference = all.some((job) => job.out_of_preference);
 
-  const { groups, counts } = useMemo(() => {
+  const { groups, counts, unreadPotential } = useMemo(() => {
     const term = search.trim().toLocaleLowerCase("tr-TR");
     const visible = all.filter((job) => {
       if (!info.keep(job)) return false;
@@ -69,14 +73,17 @@ export default function JobsPage({ mode = "all" }: { mode?: Mode }) {
       if (source && job.source_name !== source) return false;
       if (onlyPreferred && job.out_of_preference) return false;
       if (hideAcademic && job.match.kind === "academic") return false;
+      if (hideApplied && job.applied) return false;
+      if (onlyUnread && job.viewed) return false;
       if (term && !`${job.organization} ${job.title} ${job.position} ${job.city ?? ""} ${job.education_requirement}`.toLocaleLowerCase("tr-TR").includes(term)) return false;
       return true;
     });
     const grouped = groupByJob(visible);
     const counts = Object.fromEntries(CATEGORIES.map((key) => [key, grouped.filter((group) => group.category === key).length])) as Record<MatchCategory, number>;
+    const unreadPotential = grouped.filter((group) => group.category === "POTANSİYEL OLARAK UYGUN" && !group.positions.some((p) => p.viewed)).length;
     let selected: JobGroup[] = category === "all" ? grouped : grouped.filter((group) => group.category === category);
-    return { groups: sortGroups(selected, tracked ? "deadline" : order), counts };
-  }, [all, search, source, status, onlyPreferred, hideAcademic, order, category, tracked, info]);
+    return { groups: sortGroups(selected, tracked ? "deadline" : order), counts, unreadPotential };
+  }, [all, search, source, status, onlyPreferred, hideAcademic, hideApplied, onlyUnread, order, category, tracked, info]);
 
   function selectCategory(next: MatchCategory) {
     const updated = new URLSearchParams(params);
@@ -101,7 +108,54 @@ export default function JobsPage({ mode = "all" }: { mode?: Mode }) {
       )}
 
       {category === "POTANSİYEL OLARAK UYGUN" && (
-        <p className="review-hint">Karar verdiğiniz ilan bu listeden çıkar ve seçiminize göre “Uygun” ya da “Uygun değil” sekmesine taşınır.</p>
+        <div className="review-hint review-hint-row">
+          <span>
+            İçine girdikleriniz <strong>İncelendi</strong> olarak işaretlenir.{" "}
+            {unreadPotential > 0 ? <>Henüz bakılmamış <strong>{unreadPotential}</strong> ilan var.</> : "Bu listedeki tüm ilanlara baktınız."}
+          </span>
+          {unreadPotential > 0 && (
+            <button type="button" className={`button button-small ${onlyUnread ? "button-active" : ""}`} onClick={() => { setOnlyUnread(!onlyUnread); setLimit(PAGE_SIZE); }}>
+              {onlyUnread ? "Tümünü göster" : `Sadece bakılmadıklar (${unreadPotential})`}
+            </button>
+          )}
+        </div>
+      )}
+
+      {lastDecision && (
+        <div className="notice notice-info undo-banner" role="status">
+          <div>
+            <strong>“{lastDecision.title}”</strong> → {DECISION_LABEL[lastDecision.decision]} olarak işaretlendi.
+          </div>
+          <div className="undo-banner-actions">
+            <button
+              type="button"
+              className="button button-small"
+              disabled={clearVerification.isPending}
+              onClick={() => {
+                clearVerification.mutate(
+                  { jobId: lastDecision.jobId },
+                  { onSuccess: () => setLastDecision(null) },
+                );
+              }}
+            >
+              <Undo2 size={14} /> Geri al
+            </button>
+            <button
+              type="button"
+              className="button button-small"
+              onClick={() => {
+                selectCategory(DECISION_CATEGORY[lastDecision.decision]);
+                setLastDecision(null);
+              }}
+            >
+              {CATEGORY_LABEL[DECISION_CATEGORY[lastDecision.decision]]} sekmesine git
+            </button>
+            <button type="button" className="icon-button" aria-label="Bildirimi kapat" onClick={() => setLastDecision(null)}>
+              <X size={15} />
+            </button>
+          </div>
+          {clearVerification.error && <p className="field-error" role="alert">{clearVerification.error.message}</p>}
+        </div>
       )}
 
       <div className="filter-bar">
@@ -138,6 +192,18 @@ export default function JobsPage({ mode = "all" }: { mode?: Mode }) {
         )}
         {!tracked && (
           <label className="check-field">
+            <input type="checkbox" checked={onlyUnread} onChange={(event) => { setOnlyUnread(event.target.checked); setLimit(PAGE_SIZE); }} />
+            Yalnızca bakmadıklarım
+          </label>
+        )}
+        {!tracked && (
+          <label className="check-field">
+            <input type="checkbox" checked={hideApplied} onChange={(event) => { setHideApplied(event.target.checked); setLimit(PAGE_SIZE); }} />
+            Başvurduklarımı gizle
+          </label>
+        )}
+        {!tracked && (
+          <label className="check-field">
             <input type="checkbox" checked={hideAcademic} onChange={(event) => setHideAcademic(event.target.checked)} />
             Akademik ilanları gizle
           </label>
@@ -155,7 +221,7 @@ export default function JobsPage({ mode = "all" }: { mode?: Mode }) {
           <p className="result-count">{groups.length} ilan</p>
           <div className="job-list">{groups.slice(0, limit).map((group) => (
             <JobCard key={group.jobId} group={group}
-              onDecision={(decision) => selectCategory(DECISION_CATEGORY[decision])} />
+              onDecision={(decision) => setLastDecision({ jobId: group.jobId, title: group.positions.length > 1 ? group.title : group.primary.position, decision })} />
           ))}</div>
           {groups.length > limit && (
             <button className="button load-more" onClick={() => setLimit(limit + PAGE_SIZE)}>Daha fazla göster ({groups.length - limit})</button>

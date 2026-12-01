@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Bell, BellOff, Bookmark, CalendarPlus, CheckCheck, ExternalLink, EyeOff, FileText, Trash2, X } from "lucide-react";
+import { Bell, BellOff, Bookmark, CalendarPlus, CheckCheck, ExternalLink, Eye, EyeOff, FileText, Trash2, X } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { CategoryBadge, DataStatusChip, DeadlineChip, STATUS_LABEL, StatusDot } from "../shared/Badges";
 import { QueryState } from "../shared/QueryState";
@@ -12,7 +12,7 @@ import {
 import type { JobDetail, MatchedPosition, Tracking } from "../../types/api";
 import { CATEGORY_LABEL, TRACKING_LABEL, formatDate, formatTimestamp, DECISION_LABEL } from "../../utils/format";
 
-interface Flags { saved: boolean; applied: boolean; hidden: boolean; stage: "" | "awaiting" | "won" | "lost" }
+interface Flags { saved: boolean; applied: boolean; hidden: boolean; viewed: boolean; stage: "" | "awaiting" | "won" | "lost" }
 
 const ORDER = { UYGUN: 0, "POTANSİYEL OLARAK UYGUN": 1, "UYGUN DEĞİL": 2 } as const;
 const APPLIED_FLOW: Tracking[] = ["applied", "awaiting", "won", "lost"];
@@ -78,15 +78,16 @@ function DrawerBody({ job }: { job: JobDetail }) {
   const [overrides, setOverrides] = useState<Partial<Flags>>({});
   const flags: Flags = {
     saved: overrides.saved ?? job.saved, applied: overrides.applied ?? job.applied,
-    hidden: overrides.hidden ?? job.hidden, stage: overrides.stage ?? job.stage,
+    hidden: overrides.hidden ?? job.hidden, viewed: overrides.viewed ?? Boolean(job.viewed),
+    stage: overrides.stage ?? job.stage,
   };
   useEffect(() => {
     setOverrides((previous) => {
-      const server: Flags = { saved: job.saved, applied: job.applied, hidden: job.hidden, stage: job.stage };
+      const server: Flags = { saved: job.saved, applied: job.applied, hidden: job.hidden, viewed: Boolean(job.viewed), stage: job.stage };
       const remaining = Object.fromEntries(Object.entries(previous).filter(([key, value]) => server[key as keyof Flags] !== value));
       return Object.keys(remaining).length === Object.keys(previous).length ? previous : remaining;
     });
-  }, [job.saved, job.applied, job.hidden, job.stage]);
+  }, [job.saved, job.applied, job.hidden, job.viewed, job.stage]);
   // İstekler sırayla gider: biri sürerken gelen tıklamalar birleştirilir ve yalnızca istenen SON değer gönderilir.
   const wanted = useRef<Partial<Flags>>({});
   const sending = useRef(false);
@@ -122,6 +123,13 @@ function DrawerBody({ job }: { job: JobDetail }) {
   const hasResultDate = job.events.some((event) => event.kind === "result");
 
   useEffect(() => () => { if (pdfUrl) URL.revokeObjectURL(pdfUrl); }, [pdfUrl]);
+  const autoViewed = useRef(false);
+  useEffect(() => {
+    if (!autoViewed.current && !job.viewed) {
+      autoViewed.current = true;
+      change({ viewed: true });
+    }
+  }, [job.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (pdfUrl || pdfError || sourceTextError) previewRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [pdfUrl, pdfError, sourceTextError]);
@@ -129,7 +137,7 @@ function DrawerBody({ job }: { job: JobDetail }) {
     if (sourceTextOpen) sourceTextRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [sourceTextOpen, sourceText]);
 
-  function toggle(flag: "saved" | "applied" | "hidden") {
+  function toggle(flag: "saved" | "applied" | "hidden" | "viewed") {
     const value = !latest.current[flag];
     change({
       [flag]: value,
@@ -180,6 +188,8 @@ function DrawerBody({ job }: { job: JobDetail }) {
       <h2>{job.title}</h2>
       <div className="drawer-chips">
         <CategoryBadge category={selected.category} />
+        {flags.applied && <span className="chip chip-applied"><CheckCheck size={13} aria-hidden /> {TRACKING_LABEL[flags.stage || "applied"]}</span>}
+        {!flags.applied && flags.viewed && <span className="chip chip-viewed"><Eye size={13} aria-hidden /> İncelendi</span>}
         {selected.category === "UYGUN" && selected.out_of_preference && <span className="chip">Tercih dışı</span>}
         <DeadlineChip daysLeft={selected.days_left} status={selected.application_status} />
         <DataStatusChip status={selected.data_status} always />
@@ -208,8 +218,11 @@ function DrawerBody({ job }: { job: JobDetail }) {
         <button className={`button ${flags.saved ? "button-active" : ""}`} aria-pressed={flags.saved} onClick={() => toggle("saved")}>
           <Bookmark size={16} /> {flags.saved ? "Kaydedildi" : "Kaydet"}
         </button>
-        <button className={`button ${flags.applied ? "button-active" : ""}`} aria-pressed={flags.applied} onClick={() => toggle("applied")}>
+        <button className={`button ${flags.applied ? "button-applied" : ""}`} aria-pressed={flags.applied} onClick={() => toggle("applied")}>
           <CheckCheck size={16} /> {flags.applied ? "Başvuruldu" : "Başvurdum"}
+        </button>
+        <button className={`button ${flags.viewed ? "button-active" : ""}`} aria-pressed={flags.viewed} onClick={() => toggle("viewed")}>
+          <Eye size={16} /> {flags.viewed ? "İncelendi (okunmadı yap)" : "İncelendi say"}
         </button>
         <button className={`button ${flags.hidden ? "button-active" : ""}`} aria-pressed={flags.hidden} onClick={() => toggle("hidden")}>
           <EyeOff size={16} /> {flags.hidden ? "İlgilenmiyorum (geri al)" : "İlgilenmiyorum"}

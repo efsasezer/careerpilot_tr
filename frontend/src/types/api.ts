@@ -1,5 +1,5 @@
 export type MatchCategory = "UYGUN" | "POTANSİYEL OLARAK UYGUN" | "UYGUN DEĞİL";
-export type RequirementStatus = "met" | "not_met" | "unknown" | "not_required";
+export type RequirementStatus = "met" | "not_met" | "unknown" | "not_required" | "informational";
 export type Tracking = "" | "saved" | "applied" | "awaiting" | "won" | "lost" | "hidden";
 
 export interface Profile {
@@ -114,6 +114,8 @@ export interface MatchedPosition {
   saved: boolean;
   applied: boolean;
   hidden: boolean;
+  viewed: boolean;
+  viewed_at?: string | null;
   stage: "" | "awaiting" | "won" | "lost";
   /** Geçerli kategori: kullanıcının kararı varsa o, yoksa sistemin kararı. */
   category: MatchCategory;
@@ -248,6 +250,8 @@ export interface JobDetail {
   saved: boolean;
   applied: boolean;
   hidden: boolean;
+  viewed: boolean;
+  viewed_at?: string | null;
   stage: "" | "awaiting" | "won" | "lost";
   notes: string;
   has_pdf: boolean;

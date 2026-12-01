@@ -162,7 +162,11 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 
 /* ---------- İlan listesi ---------- */
 .job-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
-.job-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); transition: border-color .15s, box-shadow .15s; }
+.job-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); transition: border-color .15s, box-shadow .15s, background .15s; }
+.job-card-unread { border-left: 4px solid #c27803; }
+.job-card-viewed { background: #eef1ed; border-color: #d3d8d1; }
+.job-card-viewed h3 { color: var(--ink-2); }
+.job-card-applied { background: #eef5fc; border-color: #aac7ea; border-left: 4px solid #1d5bb8; }
 .job-card-main { display: grid; width: 100%; gap: 6px; padding: 16px 18px; background: none; border: 0; border-radius: var(--radius); text-align: left; }
 .job-card-verify { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 18px 14px; border-top: 1px solid var(--line); color: var(--ink-3); font-size: .88rem; }
 .job-card-decision { color: var(--accent-strong); font-size: .88rem; font-weight: 550; }
@@ -492,4 +496,13 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .row-unseen td { background: var(--warn-soft); }
 .hint-warn { color: var(--warn); font-weight: 600; }
 .account-applications { margin-bottom: 22px; }
+.chip-applied { color: #ffffff; background: #1d5bb8; font-weight: 620; }
+.chip-viewed { color: #48544e; background: #dce2da; }
+.chip-unread { color: #7c4a00; background: #fde9c4; font-weight: 620; }
+.button-applied { color: #ffffff; background: #1d5bb8; border-color: #1d5bb8; }
+.button-applied:hover:not(:disabled) { background: #164894; }
+.status-informational { color: #2f5fb4; }
+.review-hint-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.undo-banner { align-items: center; justify-content: space-between; gap: 10px 16px; border: 1px solid var(--line-strong); border-left: 4px solid var(--accent); background: var(--surface); }
+.undo-banner-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 @media (max-width: 720px) { .alert { grid-template-columns: auto 1fr; } .alert-actions { grid-column: 1 / -1; justify-content: flex-start; } }

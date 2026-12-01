@@ -142,24 +142,31 @@ def _clean_text(value):
     return re.sub(r"\s+", " ", value or "").strip(" \t:：-–")
 
 
-@lru_cache(maxsize=256)
+_COMPILED_LABELS = {
+    key: [(label.casefold(), re.compile(rf"^{re.escape(label)}\s*[:：]\s*(.*)$", re.I)) for label in labels]
+    for key, labels in DETAIL_LABELS.items()
+}
+_ALL_LABELS_CF = {label.casefold().rstrip(":： ") for labels in DETAIL_LABELS.values() for label in labels}
+
+
+@lru_cache(maxsize=2048)
 def _cached_label_values(text):
     """Read only explicit label/value pairs; never infer a value from context."""
     lines = [cleaned for line in text.splitlines() if (cleaned := _clean_text(line))]
     result = {}
-    all_labels = {label.casefold().rstrip(":： ") for labels in DETAIL_LABELS.values() for label in labels}
-    for key, labels in DETAIL_LABELS.items():
+    for key, compiled_list in _COMPILED_LABELS.items():
         for index, line in enumerate(lines):
-            for label in labels:
+            line_cf = line.casefold().rstrip(":： ")
+            for label_cf, pattern in compiled_list:
                 # Accept only exact standalone labels or explicit label:value pairs.
                 # Prefix matching caused false positives such as "İl" in "İlan".
-                match = re.match(rf"^{re.escape(label)}\s*[:：]\s*(.*)$", line, re.I)
-                if match or line.casefold().rstrip(":： ") == label.casefold():
+                match = pattern.match(line)
+                if match or line_cf == label_cf:
                     value = _clean_text(match.group(1)) if match else ""
                     if not value and index + 1 < len(lines):
                         candidate = lines[index + 1]
                         candidate_label = candidate.split(":", 1)[0].split("：", 1)[0].casefold().rstrip()
-                        if candidate and candidate_label not in all_labels:
+                        if candidate and candidate_label not in _ALL_LABELS_CF:
                             value = candidate
                     if value:
                         result[key] = value

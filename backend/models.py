@@ -244,10 +244,12 @@ class UserJobState(Base):
     saved: Mapped[bool] = mapped_column(Boolean, default=False)
     applied: Mapped[bool] = mapped_column(Boolean, default=False)
     hidden: Mapped[bool] = mapped_column(Boolean, default=False)
+    viewed: Mapped[bool] = mapped_column(Boolean, default=False)
     # Başvurunun aşaması (yalnızca applied iken anlamlı): "" | awaiting | won | lost
     stage: Mapped[str] = mapped_column(String(20), default="")
     saved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     applied_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    viewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     notes: Mapped[str] = mapped_column(Text, default="")
     # True ise bu ilan için hatırlatma ve bildirim üretilmez.
     muted: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -261,6 +263,7 @@ class UserJobState(Base):
         values.setdefault("saved", False)
         values.setdefault("applied", False)
         values.setdefault("hidden", False)
+        values.setdefault("viewed", False)
         values.setdefault("stage", "")
         super().__init__(**values)
         if legacy and not explicit:

@@ -1,5 +1,5 @@
 import type { Decision } from "../../types/api";
-import { Bookmark, Building2, CheckCheck, EyeOff, MapPin, UserCheck } from "lucide-react";
+import { Bookmark, Building2, CheckCheck, Eye, EyeOff, MapPin, UserCheck } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { CategoryBadge, DataStatusChip, DeadlineChip } from "../shared/Badges";
 import { VerifyButtons } from "./VerifyButtons";
@@ -21,15 +21,27 @@ export function JobCard({ group, onDecision }: { group: JobGroup; onDecision?: (
   const verified = group.positions.find((position) => position.verification)?.verification ?? null;
   const stale = group.positions.some((position) => position.verification?.stale);
   const jobLevel = verified?.scope === "job" ? verified : null;
+  const isApplied = job.applied || group.positions.some((position) => position.applied);
+  const isViewed = job.viewed || group.positions.some((position) => position.viewed);
+  const cardStateClass = isApplied
+    ? "job-card-applied"
+    : isViewed
+      ? "job-card-viewed"
+      : group.category === "POTANSİYEL OLARAK UYGUN"
+        ? "job-card-unread"
+        : "";
   const reason = job.match.requirements.find((item) =>
     job.system_category === "UYGUN DEĞİL" ? item.status === "not_met" : job.system_category === "UYGUN" ? item.status === "met" : item.status === "unknown",
   )?.detail ?? job.match.reason;
 
   return (
-    <article className={`job-card ${job.is_expired ? "job-card-closed" : ""}`}>
+    <article className={`job-card ${job.is_expired ? "job-card-closed" : ""} ${cardStateClass}`.trim()}>
       <button type="button" className="job-card-main" onClick={() => open(group.jobId)}>
         <div className="job-card-top">
           <CategoryBadge category={group.category} />
+          {isApplied && <span className="chip chip-applied"><CheckCheck size={13} aria-hidden /> {TRACKING_LABEL[job.stage || "applied"]}</span>}
+          {!isApplied && isViewed && <span className="chip chip-viewed"><Eye size={13} aria-hidden /> İncelendi</span>}
+          {!isApplied && !isViewed && group.category === "POTANSİYEL OLARAK UYGUN" && <span className="chip chip-unread">Bakılmadı</span>}
           {group.category === "UYGUN" && group.positions.every((p) => p.category !== "UYGUN" || p.out_of_preference) && <span className="chip">Tercih dışı</span>}
           {verified && <span className="chip chip-accent"><UserCheck size={13} aria-hidden /> Elle doğrulandı</span>}
           {stale && <span className="chip chip-warn">İlan güncellendi</span>}
@@ -38,7 +50,6 @@ export function JobCard({ group, onDecision }: { group: JobGroup; onDecision?: (
           <DataStatusChip status={job.data_status} />
           {job.cancellation_notice && job.application_status !== "İptal Edildi" && <span className="chip chip-warn">İptal duyurusu var</span>}
           {job.saved && <span className="chip chip-accent"><Bookmark size={13} aria-hidden /> Kaydedildi</span>}
-          {job.applied && <span className="chip chip-accent"><CheckCheck size={13} aria-hidden /> {TRACKING_LABEL[job.stage || "applied"]}</span>}
           {job.hidden && <span className="chip"><EyeOff size={13} aria-hidden /> İlgilenmiyorum</span>}
         </div>
         <h3>{multiple ? group.title : job.position}</h3>

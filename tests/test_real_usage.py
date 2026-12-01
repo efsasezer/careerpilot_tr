@@ -132,7 +132,7 @@ def test_old_single_value_states_are_converted_without_loss(tmp_path):
     old = create_engine(f"sqlite:///{tmp_path / 'old.db'}")
     Base.metadata.create_all(bind=old)
     with old.begin() as connection:
-        for column in ("saved", "applied", "hidden", "stage", "saved_at", "applied_at"):
+        for column in ("saved", "applied", "hidden", "stage", "saved_at", "applied_at", "viewed", "viewed_at"):
             connection.execute(text(f"ALTER TABLE user_job_state DROP COLUMN {column}"))
         for job_id, value in enumerate(("saved", "applied", "awaiting", "won", "lost", "hidden", ""), start=1):
             connection.execute(text(

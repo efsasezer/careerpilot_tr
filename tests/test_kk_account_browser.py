@@ -40,6 +40,7 @@ def _table(headers, rows, empty="") -> str:
 
 class _Site(BaseHTTPRequestHandler):
     port = 0
+    header_only_applications = False
 
     def log_message(self, *args):  # sessiz
         pass
@@ -68,6 +69,9 @@ class _Site(BaseHTTPRequestHandler):
         if not logged_in:
             return self._send(b"", 302, [("Location", "/isealim")])
         if path == "/Basvurularim":
+            if self.header_only_applications:
+                table = "<table><thead><tr><th>Kurum Bilgisi</th><th>Durum</th></tr></thead><tbody></tbody></table>"
+                return self._send(_page(menu + table))
             return self._send(_page(menu + _table(["Kurum Bilgisi", "Durum", "Değerlendirme Sonuçları"], ROWS)))
         if path == "/IptalEdilenBasvurularim":
             return self._send(_page(menu + _table(["Kurum Bilgisi", "Durum"], [], "Kayıt bulunamadı")))
@@ -139,3 +143,85 @@ def test_not_logging_in_is_reported_as_such_and_differs_from_an_unfinished_login
 def test_closing_the_window_is_not_reported_as_a_timeout(site):
     closed = kk_account.read_account(login_wait=30, start_url=site, site_host="127.0.0.1", headless=True, on_tick=lambda page: page.close())
     assert closed["error_code"] == "window_closed" and "kapatıldı" in closed["error"]
+
+
+def test_table_headers_without_records_are_not_reported_as_an_empty_account(site):
+    _Site.header_only_applications = True
+    try:
+        outcome = kk_account.read_account(
+            login_wait=30, start_url=site, site_host="127.0.0.1", headless=True, on_tick=_user,
+        )
+    finally:
+        _Site.header_only_applications = False
+    assert outcome["sections"]["applications"]["status"] == "unreadable"
+
+
+class _CardAndModalSite(_Site):
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        logged_in = "session=1" in (self.headers.get("Cookie") or "")
+        if path != "/" and path in ("/Basvurularim", "/IptalEdilenBasvurularim", "/Sinavlarim") and logged_in:
+            menu = ("<nav><a href='Basvurularim'>Başvurularım</a><a href='IptalEdilenBasvurularim'>İptal Edilen Başvurularım</a>"
+                    "<a href='Sinavlarim'>Sınavlarım</a><a href='/Logout'>Çıkış</a></nav>")
+            if path == "/Basvurularim":
+                # Gerçek sitede modal işlem geçmişi tablosu ve kart bazlı başvurular bir arada olabilir
+                cards = """
+                <div class='card'>
+                  <div class='card-body'>
+                    <h5>TÜRKİYE ŞEKER FABRİKALARI A.Ş. / PERSONEL DAİRESİ</h5>
+                    <div>SÖZLEŞMELİ MÜHENDİS ALIM İLANI</div>
+                    <div>BİLGİSAYAR MÜHENDİSİ</div>
+                    <div>Başvuru Tarihi: 20.11.2026</div>
+                    <span class='badge'>Başvuru Bekliyor</span>
+                    <div>Değerleme Sonuçları: Sıralamaya Giremedi</div>
+                  </div>
+                </div>
+                <div class='modal'><table><thead><tr><th>Durum</th><th>İşlemi Gerçekleştiren Birim</th><th>İşlemi Onaylayan Birim</th><th>İşlemin Onaylandığı Tarih/Saat</th><th>Açıklama</th></tr></thead><tbody></tbody></table></div>
+                """
+                return self._send(_page(menu + cards))
+            if path == "/IptalEdilenBasvurularim":
+                return self._send(_page(menu + "<table><thead><tr><th>Kurum Bilgisi</th><th>Durum</th><th>Değerleme Sonuçları</th><th></th></tr></thead><tbody><tr><td colspan='4'>Kayıt bulunamadı</td></tr></tbody></table>"))
+            if path == "/Sinavlarim":
+                exams_html = """
+                <div class='card'>
+                  <div class='card-header'>AFAD / BAŞKANLIK – Denetçi Yardımcısı Sınavı – Uzman</div>
+                  <div class='card-body'>
+                    <table>
+                      <thead><tr><th>Aşama Adı</th><th>Tarih/Saat</th><th>Puan</th><th>Sınav/Mülakat Yeri</th><th></th></tr></thead>
+                      <tbody><tr><td>Sözlü Sınav</td><td>15.12.2026 09:30</td><td>85</td><td>Ankara</td><td><button>Detay</button></td></tr></tbody>
+                    </table>
+                  </div>
+                </div>
+                """
+                return self._send(_page(menu + exams_html))
+        return super().do_GET()
+
+
+def test_cards_modal_and_exam_stage_tables_are_parsed(site):
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as playwright:
+            playwright.chromium.launch(headless=True).close()
+    except Exception as error:
+        pytest.skip(f"Chromium çalıştırılamadı: {error}")
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _CardAndModalSite)
+    _CardAndModalSite.port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{_CardAndModalSite.port}/isealim"
+        outcome = kk_account.read_account(login_wait=30, start_url=url, site_host="127.0.0.1", headless=True, on_tick=_user)
+        assert {k: v["status"] for k, v in outcome["sections"].items()} == {"applications": "ok", "cancelled": "empty", "exams": "ok"}
+        app_rec = next(r for r in outcome["records"] if r["section"] == "applications")
+        assert app_rec["organization"] == "TÜRKİYE ŞEKER FABRİKALARI A.Ş."
+        assert app_rec["status"] == "Başvuru Bekliyor"
+        assert app_rec["applied_date"].isoformat() == "2026-11-20"
+        exam_rec = next(r for r in outcome["records"] if r["section"] == "exams")
+        assert exam_rec["organization"] == "AFAD"
+        assert exam_rec["exam_date"].isoformat() == "2026-12-15"
+        assert exam_rec["exam_time"] == "09:30"
+        assert exam_rec["exam_place"] == "Ankara"
+    finally:
+        server.shutdown()
