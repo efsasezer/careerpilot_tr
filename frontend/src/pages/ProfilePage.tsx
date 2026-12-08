@@ -87,6 +87,8 @@ export default function ProfilePage() {
       experiences: draft.experience_state === "none" ? [] : draft.experiences.filter((item) => item.organization || item.start),
       // Tek alanlı eski sürümlerle uyum: en yüksek düzeydeki kayıt ana öğrenim sayılır.
       degree: top?.level ?? "", department: top?.department ?? "", university: top?.school ?? "",
+      yds_score: draft.language_state === "none" ? null : draft.yds_score,
+      language_state: draft.language_state === "none" ? "none" : draft.yds_score !== null ? "has" : "",
       certificates: draft.certificate_state === "none" ? "" : draft.certificates,
       certificate_state: draft.certificate_state || (draft.certificates.trim() ? "has" : ""),
       kpss_scores: kpss,
@@ -195,7 +197,12 @@ export default function ProfilePage() {
             </Section>
 
             <Section title="Dil ve belgeler">
-              <Field label="YDS / e-YDS puanı" help="Yoksa boş bırakın (belirtilmedi)."><input type="number" min={0} max={100} step="0.01" value={draft.yds_score ?? ""} onChange={(event) => set("yds_score", numberOrNull(event.target.value))} /></Field>
+              <Field label="Yabancı dil belgesi (YDS / e-YDS / eşdeğeri)" help="“Bilgi yok” ile “belgem yok” farklıdır: bilgi yoksa dil şartı olan ilan “Doğrulanmalı”, belgen yoksa “Uygun değil” görünür.">
+                <select value={draft.language_state || (draft.yds_score !== null ? "has" : "")} onChange={(event) => set("language_state", event.target.value as ProfileUpdate["language_state"])}>
+                  <option value="">Bilgi yok (belirtmedim)</option><option value="none">Belgem / puanım yok</option><option value="has">Var (puanı yanda yazdım)</option>
+                </select>
+              </Field>
+              <Field label="YDS / e-YDS puanı" help="Yoksa boş bırakın."><input type="number" min={0} max={100} step="0.01" value={draft.yds_score ?? ""} onChange={(event) => set("yds_score", numberOrNull(event.target.value))} /></Field>
               <Field label="ALES puanı" help="YLSY / 1416 bursları ve akademik ilanlar için."><input type="number" min={0} max={100} step="0.01" value={draft.ales_score ?? ""} onChange={(event) => set("ales_score", numberOrNull(event.target.value))} /></Field>
               <Field label="ALES puan türü" help="Sonuç belgendeki tür. Seçilmezse uygunluk kararı verilmez.">
                 <select value={draft.ales_score_type} onChange={(event) => set("ales_score_type", event.target.value as typeof draft.ales_score_type)}>

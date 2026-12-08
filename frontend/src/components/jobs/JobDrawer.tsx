@@ -14,7 +14,7 @@ import { CATEGORY_LABEL, TRACKING_LABEL, formatDate, formatTimestamp, DECISION_L
 
 interface Flags { saved: boolean; applied: boolean; hidden: boolean; viewed: boolean; stage: "" | "awaiting" | "won" | "lost" }
 
-const ORDER = { UYGUN: 0, "POTANSİYEL OLARAK UYGUN": 1, "UYGUN DEĞİL": 2 } as const;
+const ORDER = { UYGUN: 0, "POTANSİYEL OLARAK UYGUN": 1, "DEĞERLENDİRİLEMEDİ": 2, "UYGUN DEĞİL": 3 } as const;
 const APPLIED_FLOW: Tracking[] = ["applied", "awaiting", "won", "lost"];
 
 export function JobDrawer() {
@@ -282,7 +282,7 @@ function DrawerBody({ job }: { job: JobDetail }) {
           <h3>Resmî belge ve ilan metni</h3>
           {selected.parse_reasons.length > 0 && (
             <div className="notice notice-warn">
-              <strong>{selected.parse_status === "failed" ? "Ayrıştırılamadı – elle kontrol gerekli" : "Yarım okundu – ekleri elle kontrol et"}</strong>
+              <strong>OKUNAMADI – ELLE KONTROL ET: {selected.parse_status === "failed" ? "ilan metni okunamadı" : "ilanın bir bölümü ya da eki okunamadı"}</strong>
               <ul className="plain-list">{selected.parse_reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
               <p>Nasıl bakarım: aşağıdaki bağlantıdan belgeyi açın, şartları okuyun ve yukarıdaki “Uygun / Potansiyel uygun / Uygun değil” düğmeleriyle kararınızı verin. Bu ilan otomatik olarak “Uygun” gösterilmez.</p>
               {selected.manual_links.length > 0 && (
@@ -290,10 +290,16 @@ function DrawerBody({ job }: { job: JobDetail }) {
               )}
             </div>
           )}
+          {selected.parse_notes.length > 0 && (
+            <div className="notice notice-info">
+              <strong>Okuma notları (karar değişmedi)</strong>
+              <ul className="plain-list">{selected.parse_notes.map((note) => <li key={note}>{note}</li>)}</ul>
+            </div>
+          )}
           {selected.data_status === "listing_only" && <p className="notice notice-warn">İlan metni otomatik okunamadı (taranmış PDF olabilir). Tahminle karar verilmedi; PDF'i açıp yukarıdan elle doğrulayın.</p>}
           {selected.data_status === "ocr" && <p className="notice notice-warn">Bu ilan taranmış PDF'ten OCR ile okundu (güven %{Math.round((selected.ocr_confidence ?? 0) * 100)}). Harf ve sayılar hatalı olabilir; PDF ile karşılaştırıp elle doğrulayın.</p>}
           <div className="button-row">
-            {needsManual && <button className="button" disabled={retry.isPending} onClick={() => retry.mutate(job.id)}>{retry.isPending ? "Okunuyor…" : "OCR'la yeniden dene"}</button>}
+            {needsManual && <button className="button" disabled={retry.isPending} onClick={() => retry.mutate(job.id)}>{retry.isPending ? "Okunuyor…" : "Yeniden oku ve değerlendir (gerekirse OCR)"}</button>}
           </div>
           {retry.data && <p className="hint">{retry.data.status === "failed" ? `Okunamadı: ${retry.data.error}` : retry.data.status === "ocr" ? "OCR ile okundu; şartları kontrol edin." : "Belge okundu."}</p>}
           {pdfError && <p className="field-error" role="alert">{pdfError}</p>}
@@ -519,6 +525,9 @@ function PositionDetail({ jobId, position, multiple }: { jobId: number; position
                 <strong>{item.name} <span className={`status-text status-${item.status}`}>{STATUS_LABEL[item.status]}</span></strong>
                 <p>{item.detail}</p>
                 {item.evidence && <blockquote>“{item.evidence}”</blockquote>}
+                {item.evidence && item.source && (
+                  <p className="evidence-source">Kaynak: {item.source_url ? <a href={item.source_url} target="_blank" rel="noreferrer">{item.source}</a> : item.source}</p>
+                )}
               </div>
             </li>
           ))}

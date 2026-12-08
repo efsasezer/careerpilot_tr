@@ -71,7 +71,7 @@ type TrackingInput = {
 };
 
 function recomputeCounts(jobs: MatchResponse["jobs"], previous: MatchResponse["counts"]): MatchResponse["counts"] {
-  const next = { ...previous, UYGUN: 0, "POTANSİYEL OLARAK UYGUN": 0, "UYGUN DEĞİL": 0, total: jobs.length };
+  const next = { ...previous, UYGUN: 0, "POTANSİYEL OLARAK UYGUN": 0, "DEĞERLENDİRİLEMEDİ": 0, "UYGUN DEĞİL": 0, total: jobs.length };
   for (const job of jobs) next[job.category] += 1;
   return next;
 }

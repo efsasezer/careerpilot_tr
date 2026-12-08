@@ -681,15 +681,65 @@ def _pdf_generic_positions(pdf) -> tuple[list[dict], list[str]]:
     return positions, outside_texts
 
 
+def _page_ranges(numbers: list[int]) -> str:
+    """[2, 3, 4, 7] -> "2-4, 7" (okunamayan sayfaları kısa göstermek için)."""
+    parts, start, previous = [], None, None
+    for number in sorted(set(numbers)):
+        if start is None:
+            start = previous = number
+        elif number == previous + 1:
+            previous = number
+        else:
+            parts.append(str(start) if start == previous else f"{start}-{previous}")
+            start = previous = number
+    if start is not None:
+        parts.append(str(start) if start == previous else f"{start}-{previous}")
+    return ", ".join(parts)
+
+
+def describe_parse_report(report: dict) -> list[str]:
+    """Okuma raporundaki eksikleri kullanıcıya gösterilecek cümlelere çevirir (hangi sayfa, hangi tablo)."""
+    notes = []
+    pages = report.get("pages") or 0
+    if report.get("empty_pages"):
+        notes.append(
+            f"{pages} sayfanın {len(report['empty_pages'])} tanesinde metin yok (sayfa {_page_ranges(report['empty_pages'])}); "
+            "bu sayfalar taranmış görüntü olabilir ve okunamadı"
+        )
+    if report.get("unparsed_tables"):
+        listed = ", ".join(f"sayfa {item['page']} ({item['rows']} satır)" for item in report["unparsed_tables"][:8])
+        notes.append(f"Şu tablolar kadro tablosu olarak ayrıştırılamadı, yalnızca düz metin olarak okundu: {listed}")
+    if report.get("garbled_pages"):
+        notes.append(f"Şu sayfalarda çözümlenemeyen karakterler var: sayfa {_page_ranges(report['garbled_pages'])}")
+    if report.get("truncated"):
+        notes.append("Belge çok uzun; metnin sonu kesildi")
+    return notes
+
+
 def _parse_pdf(body: bytes) -> dict:
+    report = {"kind": "pdf", "pages": 0, "empty_pages": [], "garbled_pages": [], "tables_found": 0, "unparsed_tables": [], "truncated": False}
     try:
         with pdfplumber.open(BytesIO(body)) as pdf:
             texts = []
             positions = []
             shared_texts = []
-            for page in pdf.pages[:100]:
+            report["pages"] = len(pdf.pages)
+            page_tables: list[tuple[int, int]] = []
+            for number, page in enumerate(pdf.pages[:100], 1):
                 page_text = page.extract_text() or ""
                 texts.append(page_text)
+                if len(page_text.strip()) < 20:
+                    report["empty_pages"].append(number)
+                elif "\ufffd" in page_text:
+                    report["garbled_pages"].append(number)
+                try:
+                    for table in page.find_tables():
+                        rows = table.extract() or []
+                        # Tek satırlık çerçeveler ve imza kutuları tablo sayılmaz.
+                        if len(rows) >= 3 and max((len(row) for row in rows), default=0) >= 3:
+                            page_tables.append((number, len(rows)))
+                except Exception:
+                    pass
                 page_positions, table_bounds = _pdf_table_positions(page)
                 positions.extend(page_positions)
                 if not page_positions:
@@ -709,6 +759,9 @@ def _parse_pdf(body: bytes) -> dict:
                 positions, generic_shared = _pdf_generic_positions(pdf)
                 if positions:
                     shared_texts = generic_shared
+            report["tables_found"] = len(page_tables)
+            if page_tables and not positions:
+                report["unparsed_tables"] = [{"page": number, "rows": rows} for number, rows in page_tables[:20]]
     except DocumentParseError:
         raise
     except Exception as error:
@@ -716,6 +769,7 @@ def _parse_pdf(body: bytes) -> dict:
     text = "\n\n".join(value for value in texts if value).strip()
     if not text:
         raise DocumentParseError("PDF'de ayrıştırılabilir metin bulunamadı; taranmış görüntü OCR gerektiriyor.")
+    report["truncated"] = len(text) > MAX_EXTRACTED_TEXT
     return {
         "text": text[:MAX_EXTRACTED_TEXT],
         "shared_requirements": _mandatory_requirement_text(
@@ -723,7 +777,10 @@ def _parse_pdf(body: bytes) -> dict:
         )[:MAX_EXTRACTED_TEXT],
         "positions": positions,
         "links": [],
-        "partially_read": "\ufffd" in text,
+        # Bir bölümü okunamayan belge "okundu" sayılmaz: boş (taranmış) sayfa ya da bozuk karakter varsa yarım okunmuştur.
+        # Ayrıştırılamayan tablo tek başına "yarım" yapmaz (metni okunmuştur); raporda ayrıca gösterilir.
+        "partially_read": bool(report["empty_pages"] or report["garbled_pages"] or report["truncated"]),
+        "report": report,
     }
 
 

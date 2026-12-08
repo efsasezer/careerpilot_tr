@@ -637,13 +637,59 @@ def test_listing_with_an_unread_attachment_is_never_eligible_and_says_why(client
     db.commit()
     invalidate_cache()
     item = _item(client, job.id)
-    assert item["category"] == "POTANSİYEL OLARAK UYGUN" and item["parse_status"] == "partial"
+    # Okunamayan ilan "Doğrulanmalı" altında gizlenmez: değerlendirme tamamlanmamıştır.
+    assert item["category"] == "DEĞERLENDİRİLEMEDİ" and item["parse_status"] == "partial" and item["evaluation"] == "incomplete"
     assert item["parse_reasons"] == ["Kadro tablosu: Belge/sayfa indirilemedi (kaynak yanıt vermedi)"]
     assert item["manual_links"] == [  # elle bakılacak yerler: ilanın kendisi ve okunamayan ek
         {"label": "SBB Kamu İlanları: ilanın kendisi", "url": "https://kamuilan.sbb.gov.tr/ilan/1"},
         {"label": "Kadro tablosu", "url": "https://webdosya.csb.gov.tr/ek.pdf"},
     ]
-    assert any(req["name"] == "Belge okuma" and req["status"] == "unknown" for req in item["match"]["requirements"])
+    assert any(req["name"] == "Belge okuma" and req["status"] == "unread" for req in item["match"]["requirements"])
+
+
+def test_unreadable_listing_stays_visible_counted_and_independent_of_the_manual_decision(client, db):
+    _eligible_profile(client)
+    readable = _job(db, title="Memur Alımı", description=LISANS * 6)
+    broken = _job(db, title="Uzman Alımı", source_url="https://kamuilan.sbb.gov.tr/ilan/2", description=LISANS * 6)
+    db.add(JobDocument(job_id=broken.id, document_url="https://ornek.gov.tr/ek.pdf", title="Ek-1 Kadro tablosu", status="partially_read",
+                       error="4 sayfanın 2 tanesinde metin yok (sayfa 2-3); bu sayfalar taranmış görüntü olabilir ve okunamadı",
+                       parse_report='{"pages": 4, "empty_pages": [2, 3]}', checked_at=clock.now()))
+    db.commit()
+    invalidate_cache()
+    data = client.get("/matches").json()
+    counts = data["counts"]
+    # İlan listeden ve toplamdan kaybolmaz; ayrı sayılır.
+    assert counts["total"] == 2 and counts["UYGUN"] == 1 and counts["DEĞERLENDİRİLEMEDİ"] == 1 and counts["POTANSİYEL OLARAK UYGUN"] == 0
+    assert counts["unreadable_jobs"] == 1
+    item = _item(client, broken.id)
+    assert item["parse_reasons"] == ["Ek-1 Kadro tablosu: yalnızca bir bölümü okunabildi — 4 sayfanın 2 tanesinde metin yok (sayfa 2-3); "
+                                     "bu sayfalar taranmış görüntü olabilir ve okunamadı"]
+
+    # Kullanıcı belgeyi elle okuyup karar verir: karar geçerlidir, okuma durumu ve sayısı ayrı kalır.
+    assert client.put(f"/jobs/{broken.id}/verification", json={"decision": "eligible", "note": "PDF'i okudum"}).status_code == 200
+    item = _item(client, broken.id)
+    assert item["category"] == "UYGUN" and item["system_category"] == "DEĞERLENDİRİLEMEDİ"
+    assert item["parse_status"] == "partial" and item["verification"]["note"] == "PDF'i okudum"
+    counts = client.get("/matches").json()["counts"]
+    assert counts["UYGUN"] == 2 and counts["DEĞERLENDİRİLEMEDİ"] == 0 and counts["unreadable_jobs"] == 1
+    assert _item(client, readable.id)["parse_status"] == "ok"
+
+    # Belge yeniden okunabildiğinde ilan normal değerlendirmeye döner.
+    client.delete(f"/jobs/{broken.id}/verification")
+    document = db.query(JobDocument).filter_by(job_id=broken.id).one()
+    document.status, document.error, document.parse_report = "read", "", ""
+    db.commit()
+    invalidate_cache()
+    item = _item(client, broken.id)
+    assert item["category"] == "UYGUN" and item["parse_status"] == "ok" and item["evaluation"] == "complete"
+
+
+def test_language_state_is_saved_with_the_profile_and_blank_is_not_a_no(client):
+    profile = client.get("/profile").json()
+    assert profile["language_state"] == "" and profile["yds_score"] is None  # boş alan = bilgi yok
+    saved = client.put("/profile", json={**profile, "language_state": "none"}).json()
+    assert saved["language_state"] == "none"
+    assert client.put("/profile", json={**profile, "language_state": "belki"}).status_code == 422
 
 
 def test_listing_whose_text_could_not_be_read_is_flagged_failed_with_the_cause(client, db):

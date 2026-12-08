@@ -1,5 +1,6 @@
-export type MatchCategory = "UYGUN" | "POTANSİYEL OLARAK UYGUN" | "UYGUN DEĞİL";
-export type RequirementStatus = "met" | "not_met" | "unknown" | "not_required" | "informational";
+// DEĞERLENDİRİLEMEDİ: ilan ya da eki okunamadığı için sistem karar veremedi (Doğrulanmalı ile aynı şey değildir).
+export type MatchCategory = "UYGUN" | "POTANSİYEL OLARAK UYGUN" | "DEĞERLENDİRİLEMEDİ" | "UYGUN DEĞİL";
+export type RequirementStatus = "met" | "not_met" | "unknown" | "not_required" | "informational" | "unread";
 export type Tracking = "" | "saved" | "applied" | "awaiting" | "won" | "lost" | "hidden";
 
 export interface Profile {
@@ -24,6 +25,8 @@ export interface Profile {
   preferred_locations: string;
   accepts_shifts: boolean | null;
   yds_score: number | null;
+  /** "" = bilgi yok, "none" = dil belgem/puanım yok, "has" = var */
+  language_state: "" | "none" | "has";
   kpss_year: number | null;
   ales_score: number | null;
   ales_score_type: "" | "sayisal" | "sozel" | "esit_agirlik";
@@ -50,6 +53,9 @@ export interface Requirement {
   status: RequirementStatus;
   detail: string;
   evidence: string;
+  /** Kanıt cümlesinin ilanın hangi bölümünden / belgesinden geldiği. */
+  source?: string;
+  source_url?: string;
 }
 
 export type Decision = "eligible" | "unsure" | "not_eligible";
@@ -127,6 +133,9 @@ export interface MatchedPosition {
   /** failed: ilan metni okunamadı · partial: ek belge okunamadı · ocr: OCR ile okundu */
   parse_status: "ok" | "partial" | "failed" | "ocr";
   parse_reasons: string[];
+  /** Okunmuş belgelerdeki eksikler (ör. ayrıştırılamayan tablo); uygunluk kararını değiştirmez. */
+  parse_notes: string[];
+  evaluation: "complete" | "incomplete";
   manual_links: Array<{ label: string; url: string }>;
   review_required: boolean;
   cancellation_notice: string;
@@ -151,7 +160,7 @@ export interface Opportunity {
 }
 
 export interface MatchResponse {
-  counts: Record<MatchCategory | "total" | "education_count", number>;
+  counts: Record<MatchCategory | "total" | "education_count" | "unreadable_jobs", number>;
   jobs: MatchedPosition[];
   education_opportunities: Opportunity[];
   generated_at: string;

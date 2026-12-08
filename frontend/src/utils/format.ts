@@ -22,9 +22,10 @@ export const DECISION_CATEGORY = { eligible: "UYGUN", unsure: "POTANSİYEL OLARA
 export const CATEGORY_LABEL: Record<MatchCategory, string> = {
   UYGUN: "Uygun",
   "POTANSİYEL OLARAK UYGUN": "Doğrulanmalı",
+  "DEĞERLENDİRİLEMEDİ": "Okunamadı",
   "UYGUN DEĞİL": "Uygun değil",
 };
-const CATEGORY_RANK: Record<MatchCategory, number> = { UYGUN: 0, "POTANSİYEL OLARAK UYGUN": 1, "UYGUN DEĞİL": 2 };
+const CATEGORY_RANK: Record<MatchCategory, number> = { UYGUN: 0, "POTANSİYEL OLARAK UYGUN": 1, "DEĞERLENDİRİLEMEDİ": 2, "UYGUN DEĞİL": 3 };
 
 export const TRACKING_LABEL: Record<Tracking, string> = {
   "": "Takip edilmiyor",

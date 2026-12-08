@@ -1,7 +1,7 @@
 import type { Decision } from "../../types/api";
 import { Bookmark, Building2, CheckCheck, Eye, EyeOff, MapPin, UserCheck } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
-import { CategoryBadge, DataStatusChip, DeadlineChip } from "../shared/Badges";
+import { CategoryBadge, ParseBadge, DataStatusChip, DeadlineChip } from "../shared/Badges";
 import { VerifyButtons } from "./VerifyButtons";
 import { CATEGORY_LABEL, TRACKING_LABEL, formatDate, type JobGroup, DECISION_LABEL } from "../../utils/format";
 
@@ -31,7 +31,7 @@ export function JobCard({ group, onDecision }: { group: JobGroup; onDecision?: (
         ? "job-card-unread"
         : "";
   const reason = job.match.requirements.find((item) =>
-    job.system_category === "UYGUN DEĞİL" ? item.status === "not_met" : job.system_category === "UYGUN" ? item.status === "met" : item.status === "unknown",
+    job.system_category === "UYGUN DEĞİL" ? item.status === "not_met" : job.system_category === "UYGUN" ? item.status === "met" : job.system_category === "DEĞERLENDİRİLEMEDİ" ? item.status === "unread" : item.status === "unknown",
   )?.detail ?? job.match.reason;
 
   return (
@@ -39,6 +39,7 @@ export function JobCard({ group, onDecision }: { group: JobGroup; onDecision?: (
       <button type="button" className="job-card-main" onClick={() => open(group.jobId)}>
         <div className="job-card-top">
           <CategoryBadge category={group.category} />
+          {group.category !== "DEĞERLENDİRİLEMEDİ" && <ParseBadge status={group.positions.some((p) => p.parse_status === "failed") ? "failed" : group.positions.some((p) => p.parse_status === "partial") ? "partial" : "ok"} />}
           {isApplied && <span className="chip chip-applied"><CheckCheck size={13} aria-hidden /> {TRACKING_LABEL[job.stage || "applied"]}</span>}
           {!isApplied && isViewed && <span className="chip chip-viewed"><Eye size={13} aria-hidden /> İncelendi</span>}
           {!isApplied && !isViewed && group.category === "POTANSİYEL OLARAK UYGUN" && <span className="chip chip-unread">Bakılmadı</span>}

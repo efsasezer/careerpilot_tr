@@ -18,7 +18,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.schema import CreateIndex
 
-SCHEMA_VERSION = 7  # 7: UserJobState.viewed / viewed_at (incelenen ilanları ayırt etme)
+SCHEMA_VERSION = 8  # 8: CandidateProfile.language_state, JobDocument.parse_report (yalnızca sütun ekler)
 
 
 def migration_database_path(database_url: str | None = None) -> Path | None:

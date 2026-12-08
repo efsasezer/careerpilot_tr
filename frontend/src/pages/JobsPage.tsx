@@ -9,7 +9,7 @@ import { useClearVerification, useMatches } from "../services/api/hooks";
 import type { Decision, MatchCategory, MatchedPosition } from "../types/api";
 import { CATEGORY_LABEL, groupByJob, sortGroups, type JobGroup, DECISION_CATEGORY, DECISION_LABEL } from "../utils/format";
 
-const CATEGORIES: MatchCategory[] = ["UYGUN", "POTANSİYEL OLARAK UYGUN", "UYGUN DEĞİL"];
+const CATEGORIES: MatchCategory[] = ["UYGUN", "POTANSİYEL OLARAK UYGUN", "DEĞERLENDİRİLEMEDİ", "UYGUN DEĞİL"];
 const PAGE_SIZE = 30;
 type Mode = "all" | "tracked" | "saved" | "applied" | "hidden" | "unreadable";
 
@@ -54,6 +54,7 @@ export default function JobsPage({ mode = "all" }: { mode?: Mode }) {
   const [hideAcademic, setHideAcademic] = useState(false);
   const [onlyUnread, setOnlyUnread] = useState(false);
   const [hideApplied, setHideApplied] = useState(false);
+  const [onlyUnreadable, setOnlyUnreadable] = useState(false);
   const [order, setOrder] = useState<"relevance" | "deadline" | "newest">("deadline");
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [lastDecision, setLastDecision] = useState<{ jobId: number; title: string; decision: Decision } | null>(null);
@@ -62,6 +63,11 @@ export default function JobsPage({ mode = "all" }: { mode?: Mode }) {
   const all = query.data?.jobs ?? [];
   const sources = useMemo(() => [...new Set(all.map((job) => job.source_name))].sort(), [all]);
   const hasPreference = all.some((job) => job.out_of_preference);
+  // Okunamayan ilan sayısı: uygunluk kararından bağımsız (elle karar verilmiş olsa da sayılır).
+  const unreadableCount = useMemo(
+    () => new Set(all.filter((job) => info.keep(job) && (job.parse_status === "failed" || job.parse_status === "partial")).map((job) => job.parent_job_id)).size,
+    [all, info],
+  );
 
   const { groups, counts, unreadPotential } = useMemo(() => {
     const term = search.trim().toLocaleLowerCase("tr-TR");
@@ -75,6 +81,7 @@ export default function JobsPage({ mode = "all" }: { mode?: Mode }) {
       if (hideAcademic && job.match.kind === "academic") return false;
       if (hideApplied && job.applied) return false;
       if (onlyUnread && job.viewed) return false;
+      if (onlyUnreadable && (job.parse_status === "ok" || job.parse_status === "ocr")) return false;
       if (term && !`${job.organization} ${job.title} ${job.position} ${job.city ?? ""} ${job.education_requirement}`.toLocaleLowerCase("tr-TR").includes(term)) return false;
       return true;
     });
@@ -83,7 +90,7 @@ export default function JobsPage({ mode = "all" }: { mode?: Mode }) {
     const unreadPotential = grouped.filter((group) => group.category === "POTANSİYEL OLARAK UYGUN" && !group.positions.some((p) => p.viewed)).length;
     let selected: JobGroup[] = category === "all" ? grouped : grouped.filter((group) => group.category === category);
     return { groups: sortGroups(selected, tracked ? "deadline" : order), counts, unreadPotential };
-  }, [all, search, source, status, onlyPreferred, hideAcademic, hideApplied, onlyUnread, order, category, tracked, info]);
+  }, [all, search, source, status, onlyPreferred, hideAcademic, hideApplied, onlyUnread, onlyUnreadable, order, category, tracked, info]);
 
   function selectCategory(next: MatchCategory) {
     const updated = new URLSearchParams(params);
@@ -194,6 +201,12 @@ export default function JobsPage({ mode = "all" }: { mode?: Mode }) {
           <label className="check-field">
             <input type="checkbox" checked={onlyUnread} onChange={(event) => { setOnlyUnread(event.target.checked); setLimit(PAGE_SIZE); }} />
             Yalnızca bakmadıklarım
+          </label>
+        )}
+        {mode !== "unreadable" && (
+          <label className="check-field">
+            <input type="checkbox" checked={onlyUnreadable} onChange={(event) => { setOnlyUnreadable(event.target.checked); setLimit(PAGE_SIZE); }} />
+            Yalnızca okunamayanlar ({unreadableCount})
           </label>
         )}
         {!tracked && (

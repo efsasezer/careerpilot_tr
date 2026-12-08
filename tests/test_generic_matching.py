@@ -499,7 +499,7 @@ def test_osym_source_picks_only_placement_preference_announcements(monkeypatch):
         assert result["results"]["osym"]["imported"] == 1
         assert job.application_start == date(2026, 12, 1) and job.application_deadline == date(2026, 12, 10)
         item = build_matches(db, full=False)["jobs"][0]
-        assert item["match"]["category"] == POTANSIYEL and item["review_required"]
+        assert item["match"]["category"] == "DEĞERLENDİRİLEMEDİ" and item["review_required"]  # eki okunmadı: "Doğrulanmalı" değil, ayrı durum
         # Tercih dönemi kapanınca duyurunun kalkması uyarı sayılmaz.
         pages["https://www.osym.gov.tr/"] = filler
         pages["https://www.osym.gov.tr/Duyurular/Index"] = filler

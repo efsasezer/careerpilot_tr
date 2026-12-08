@@ -646,7 +646,9 @@ def test_zafer_kalkinma_ajansi_potential_and_dates():
         kpss_score_type="P1/P2/P3",
     )
     r = classify_public_job(j, profile())
-    assert r["category"] == POTANSIYEL
+    # İlanın ayrıntısı okunamadı (bölümler "Tablo 1"de, tablo metinde yok): değerlendirme tamamlanmamıştır;
+    # "Doğrulanmalı" yerine ayrı "Okunamadı" durumunda gösterilir. Okunan YDS şartı yine listelenir.
+    assert r["category"] == "DEĞERLENDİRİLEMEDİ" and r["evaluation"] == "incomplete"
     # YDS en az 70 şartı ve tablo eksikliği ayrı ayrı
     assert any("YDS" in u for u in r["unknown_conditions"])
     # Başvuru henüz başlamadı kontrolü (başlangıç 25.11.2026, test günü 09.11.2026)
@@ -732,8 +734,8 @@ def test_narrative_multi_position_decomposition_isolates_requirements():
     kpss_by_name = {p["position"]: p["kpss_score_type"] for p in positions}
 
     assert by_name["Mühendis (Bilgisayar)"]["category"] == UYGUN
-    assert by_name["Programci"]["category"] == POTANSIYEL
-    assert any(r["name"] == "YDS" and r["status"] == "unknown" for r in by_name["Programci"]["requirements"])
+    assert by_name["Programcı"]["category"] == POTANSIYEL
+    assert any(r["name"] == "YDS" and r["status"] == "unknown" for r in by_name["Programcı"]["requirements"])
     assert by_name["Mühendis (Makine)"]["category"] == DEGIL
     assert by_name["Diğer Teknik Hizmet Personeli (Grafiker)"]["category"] == DEGIL
     buro_key = next(k for k in by_name if "Ön Lisans (Diğer)" in k)
