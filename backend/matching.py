@@ -7,6 +7,7 @@ from datetime import date
 from hashlib import sha256
 import json
 import re
+from types import SimpleNamespace
 import threading
 
 from sqlalchemy import func, select
@@ -86,11 +87,11 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
     """Belgedeki kadro tablosu varsa her satırı ayrı pozisyon olarak döndürür."""
     base = _base_position(job)
     shared_text = "\n".join(document.shared_requirements for document in documents if document.shared_requirements)
-    rows = [
+    rows = _repair_rows([
         (document, position)
         for document in documents
         for position in positions_by_document.get(document.id, [])
-    ]
+    ])
     # Güvenlik: farklı unvanlı satırların hepsi aynı nitelik metnini taşıyorsa veya
     # satırların hiçbiri gerçek öğrenim/nitelik metni içermiyorsa (ör. il/birim dağılım matrisi)
     # tablo yanlış ayrıştırılmıştır; ilan bütün metniyle değerlendirilir.
@@ -141,7 +142,11 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
             "position": title[:200],
             "quota": row.quota or job.quota or None,
             "city": row.city or job.city or None,
-            "kpss_score_type": row.kpss_score_type or job.kpss_score_type or "",
+            # "Lisans için P3, ön lisans için P93" diyen ilanda satırın düzeyi puan türünü belirler.
+            "kpss_score_type": _infer_row_kpss_type(
+                row.kpss_score_type or job.kpss_score_type or "", title,
+                " ".join(filter(None, (row.education_requirement, row.requirements_text))),
+            ),
             "kpss_min_score": row.kpss_min_score if row.kpss_min_score is not None else job.kpss_min_score,
             "education_requirement": row.education_requirement or job.education_requirement or "",
             "qualification_codes": row.qualification_codes or job.qualification_codes or "",
@@ -161,6 +166,77 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
             "written_exam_invite_count": row.written_exam_invite_count,
         })
     return result
+
+
+_LEVEL_ONLY = re.compile(r"(?:lisans|on\s*lisans|onlisans|ortaogretim|lise|ilkogretim)")
+_CALENDAR_CELL = re.compile(r"^(?:ilan tarihi|son basvuru tarihi|basvuru (?:baslangic|bitis)\w*|on degerlendirme|nihai degerlendirme|giris sinavi|sinav tarihi|sonuc)")
+_DATE_ONLY = re.compile(r"^\d{1,2}[./]\d{1,2}[./]\d{4}$")
+
+
+def _repair_rows(rows: list) -> list:
+    """Kayıtlı tablo satırlarındaki bilinen okuma kusurlarını (veritabanına dokunmadan) düzeltir.
+
+    * Takvim tablosunun satırları ("İlan Tarihi | 09.11.2026") kadro değildir.
+    * "BİRİM | ADET" biçimindeki satır, bir önceki kadronun başka birimdeki kontenjanıdır.
+    * Öğrenim sütununa yalnızca düzey ("LİSANS") düşmüşse asıl bölüm şartı yandaki hücrededir.
+    * Unvan sütunu tanınmadıysa ("Çalıştırılacağı Hizmet Türü") unvan ilk hücrededir.
+    * Aynı bölüm satırı iki tabloda (kontenjan tablosu + KPSS tablosu) geçiyorsa tek kadrodur.
+    """
+    repaired = []
+    for document, row in rows:
+        try:
+            cells = json.loads(row.raw_cells or "{}")
+        except ValueError:
+            cells = {}
+        values = [" ".join(str(cells[key] or "").split()) for key in sorted(cells, key=lambda k: int(k) if str(k).isdigit() else 0)]
+        filled = [value for value in values if value]
+        title = (row.position_title or "").strip()
+        education = (row.education_requirement or "").strip()
+        requirements_text = row.requirements_text or ""
+        if _DATE_ONLY.match(title) or (filled and _CALENDAR_CELL.match(normalize_text(filled[0]))):
+            continue
+        previous = repaired[-1] if repaired and repaired[-1][0].id == document.id else None
+        if previous and not education and len(filled) == 2 and filled[1].isdigit() and not re.search(r"mezun|lisans", normalize_text(filled[0])):
+            unit = filled[0]
+            if normalize_text(unit) not in normalize_text(previous[1].city or ""):
+                previous[1].city = ", ".join(filter(None, (previous[1].city, unit)))[:300]
+            continue
+        if education and _LEVEL_ONLY.fullmatch(" ".join(normalize_text(education).split())):
+            detail = max((value for value in values if "mezun" in normalize_text(value)), key=len, default="")
+            if detail:
+                requirements_text = " ".join(filter(None, (education, detail)))
+                education = f"{education} {detail}"
+        if not education:
+            # "UZMAN PERSONEL - 3 (İktisat, İşletme, … Lisans Programları)": bölüm listesi unvanın parantezindedir.
+            listed = re.search(r"\(([^()]{8,400}?(?:ön\s*)?lisans\s+program\w*)\)\s*$", " ".join(title.split()), re.I)
+            if listed:
+                education = requirements_text = listed.group(1)
+        first = values[0] if values else ""
+        if first and education and normalize_text(title) and normalize_text(education).startswith(normalize_text(title)) \
+                and normalize_text(first) not in normalize_text(education) and len(first) <= 120 and re.search(r"[^\W\d]{3}", first):
+            title = first
+        repaired.append((document, SimpleNamespace(
+            row_index=row.row_index, position_title=title, education_requirement=education, quota=row.quota,
+            kpss_score_type=row.kpss_score_type, kpss_min_score=row.kpss_min_score, city=row.city,
+            qualification_codes=row.qualification_codes, requirements_text=requirements_text, raw_cells=row.raw_cells,
+            written_exam_invite_text=row.written_exam_invite_text, written_exam_invite_count=row.written_exam_invite_count,
+        )))
+    # Aynı belgede aynı unvan + aynı bölüm iki tabloda geçiyorsa ve biri puan türünü, diğeri kontenjanı taşıyorsa birleştirilir.
+    merged = []
+    for document, row in repaired:
+        title, education = normalize_text(row.position_title), normalize_text(row.education_requirement)
+        kept = next((other for doc, other in merged if doc.id == document.id and education
+                     and normalize_text(other.position_title) == title
+                     and bool(other.kpss_score_type) != bool(row.kpss_score_type)
+                     and (normalize_text(other.education_requirement).startswith(education)
+                          or education.startswith(normalize_text(other.education_requirement)))), None)
+        if kept is not None:
+            kept.kpss_score_type = kept.kpss_score_type or row.kpss_score_type
+            kept.kpss_min_score = kept.kpss_min_score if kept.kpss_min_score is not None else row.kpss_min_score
+            kept.quota = kept.quota or row.quota
+            continue
+        merged.append((document, row))
+    return merged
 
 
 _SPECIAL_START = re.compile(r"^(?:[a-z]\)\s*)?(?:ozel sartlar|pozisyon\w*\s+iliskin\s+ozel\s+sartlar|aranan nitelik\w*)\s*:?$")

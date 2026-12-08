@@ -248,7 +248,8 @@ def test_each_position_of_a_multi_position_listing_is_judged_on_its_own_row():
 
 def test_unclear_level_is_never_shown_as_eligible():
     job = {"title": "5 ÖĞRETİM ELEMANI ALACAK", "position": "Öğretim Görevlisi", "description": ""}
-    assert classify_public_job(job, BACHELOR)["category"] == "POTANSİYEL OLARAK UYGUN"
+    # Metni hiç okunmamış ilan: ne "uygun" ne "doğrulanmalı"; değerlendirme tamamlanmamıştır.
+    assert classify_public_job(job, BACHELOR)["category"] == "DEĞERLENDİRİLEMEDİ"
     mixed = {
         "title": "9 ADET ÖĞRETİM ELEMANI ALACAK", "position": "9 ADET ÖĞRETİM ELEMANI ALACAK",
         "description": FILL + "Bilgisayar Mühendisliği bölümü lisans mezunu olmak. Elektronik alanında tezli yüksek lisans veya doktora yapıyor olmak.",
