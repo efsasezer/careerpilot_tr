@@ -28,7 +28,7 @@ export function UpcomingList({ includeAll, hiddenFilters }: { includeAll: boolea
   const days = useMemo(() => {
     const grouped = new Map<string, { events: CalendarEvent[]; tasks: NonNullable<typeof query.data>["tasks"] }>();
     for (const event of query.data?.events ?? []) {
-      if (!includeAll && event.category === "UYGUN DEĞİL") continue;
+      if (event.source !== "account" && !includeAll && event.category === "UYGUN DEĞİL") continue;
       const filter = EVENT_FILTER_GROUP[event.kind];
       if (filter && hiddenFilters.includes(filter)) continue;
       const row = grouped.get(event.date) ?? { events: [], tasks: [] };
@@ -66,6 +66,7 @@ export function UpcomingList({ includeAll, hiddenFilters }: { includeAll: boolea
                           <span className="upcoming-label">{event.label} · {timingLabel(event, remaining)}</span>
                           <strong>{event.organization}</strong>
                           <span>{event.job_title}</span>
+                          {event.source === "account" && event.evidence && <span className="upcoming-evidence">{event.evidence}</span>}
                           {event.time && <span className="upcoming-time">Saat {event.time}</span>}
                         </div>
                         {event.job_id !== null && <button className="button button-small" onClick={() => openJob(event.job_id as number)}>İlanı gör</button>}

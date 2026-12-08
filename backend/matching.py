@@ -89,13 +89,26 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
         for document in documents
         for position in positions_by_document.get(document.id, [])
     ]
-    # Güvenlik: farklı unvanlı satırların hepsi aynı nitelik metnini taşıyorsa tablo yanlış
-    # ayrıştırılmıştır. Satırlar kullanılmaz; ilan bütün metniyle tek kayıt olarak değerlendirilir.
+    # Güvenlik: farklı unvanlı satırların hepsi aynı nitelik metnini taşıyorsa veya
+    # satırların hiçbiri gerçek öğrenim/nitelik metni içermiyorsa (ör. il/birim dağılım matrisi)
+    # tablo yanlış ayrıştırılmıştır; ilan bütün metniyle değerlendirilir.
     requirement_texts = {normalize_text(row.education_requirement) for _, row in rows if row.education_requirement}
     titles = {normalize_text(row.position_title) for _, row in rows}
     if len(rows) >= 3 and len(requirement_texts) == 1 and len(titles) > 1:
         rows = []
         base["table_unreliable"] = True
+    elif len(rows) >= 5:
+        real_edu = [
+            row.education_requirement for _, row in rows
+            if row.education_requirement and len(row.education_requirement.strip()) >= 8
+            and not re.fullmatch(
+                r"[-–—\d.\s]+|kpss\s*p\d{1,3}|lisans|on\s*lisans|ortaogretim",
+                normalize_text(row.education_requirement),
+            )
+        ]
+        if not real_edu:
+            rows = []
+            base["table_unreliable"] = True
 
     if not rows:
         # Kadro tablosu ayrıştırılamadıysa ek belgelerin metni de değerlendirmeye katılır.
@@ -105,7 +118,8 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
         ]
         if extra:
             base["description"] = "\n".join(filter(None, (base["description"], *extra)))[:120_000]
-        return [base]
+        narrative = _decompose_narrative_positions(job, base)
+        return narrative if narrative else [base]
 
     # Aynı tablo iki ayrı ekte yer alıyorsa satırlar bir kez sayılır; aynı belgedeki
     # nitelikleri aynı iki kadro (ör. farklı dereceler) ise ayrı kadrolardır.
@@ -140,6 +154,130 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
             "written_exam_invite_count": row.written_exam_invite_count,
         })
     return result
+
+
+_SPECIAL_START = re.compile(r"^(?:[a-z]\)\s*)?(?:ozel sartlar|pozisyon\w*\s+iliskin\s+ozel\s+sartlar|aranan nitelik\w*)\s*:?$")
+_SPECIAL_END = re.compile(
+    r"^(?:[c-z]\)\s*(?:basvuru|sinav|degerlendirme|itiraz|duyuru|sozlu)|ek\s*-\s*1(?:/[a-z])?\b|20\d{2}\s+yili\s+4/b)"
+)
+_TOP_NUM_POS = re.compile(r"^\s*(\d{1,2})\s*[-–.)]\s*([A-ZÇĞİÖŞÜ][A-ZÇĞİÖŞÜ0-9\s/()\-]{2,80}?)\s*:?\s*$")
+_SUB_POS = re.compile(
+    r"^(?![a-zçğıöşü]\))(?!(?:genel|ortak|ozel|basvuru)\s+sart)[A-ZÇĞİÖŞÜ][A-Za-zÇĞİÖŞÜçğıöşü0-9\s/()\-–]{2,85}:\s*$"
+)
+
+
+def _infer_row_kpss_type(base_kpss: str, title: str, own_text: str) -> str:
+    """Pozisyon metni yalnızca ön lisans veya ortaöğretim düzeyi belirtiyorsa KPSS puan türünü daraltır."""
+    available = set(re.findall(r"P\d{1,3}", (base_kpss or "").upper()))
+    if len(available) <= 1:
+        return base_kpss
+    norm = normalize_text(f"{title} {own_text}")
+    title_norm = re.sub(r"\b(?:on\s*lisans|yuksek\s*lisans)\b", "", normalize_text(title))
+    norm_no_on = re.sub(r"\b(?:on\s*lisans|yuksek\s*lisans)\b", "", norm)
+    if any(w in norm for w in ("on lisans", "onlisans", "meslek yuksek", "iki yillik")) and not re.search(r"\blisans\b", title_norm):
+        if "P93" in available:
+            return "P93"
+    if any(w in norm for w in ("ortaogretim", "lise ve dengi")) and not re.search(r"\blisans\b", norm_no_on):
+        if "P94" in available:
+            return "P94"
+    if re.search(r"\blisans\b|fakulte|dort yillik", norm_no_on):
+        if "P3" in available:
+            return "P3"
+    return base_kpss
+
+
+def _split_sub_positions(parent_title: str, lines: list[str]) -> list[tuple[str, str, list[str]]]:
+    """Bir üst başlık altında birden fazla alt unvan (Mühendis (Bilgisayar): vb.) varsa ayırır."""
+    shared: list[str] = []
+    subs: list[tuple[str, list[str]]] = []
+    current_name: str | None = None
+    current_lines: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        norm = normalize_text(stripped)
+        if _SUB_POS.match(stripped) and not any(v in norm for v in ("olmak", "gerekmek", "aranir", "sartlari")):
+            if current_name is not None:
+                subs.append((current_name, current_lines))
+            current_name = stripped.rstrip(": ").strip()
+            current_lines = []
+        elif current_name is None:
+            shared.append(stripped)
+        else:
+            current_lines.append(stripped)
+    if current_name is not None:
+        subs.append((current_name, current_lines))
+    if len(subs) < 2:
+        return [(parent_title, "", [line.strip() for line in lines if line.strip()])]
+
+    shared_text = "\n".join(shared)
+    parent_norm = normalize_text(parent_title)
+    out = []
+    for sub_name, sub_lines in subs:
+        sub_norm = normalize_text(sub_name)
+        if parent_norm in sub_norm or any(w in sub_norm for w in ("muhendis", "tekniker", "teknisyen", "destek personeli", "diger teknik")):
+            display = sub_name
+        else:
+            cleaned_sub = re.sub(r"\s+[İi]çin$", "", sub_name, flags=re.I).strip()
+            display = f"{parent_title} ({cleaned_sub})"
+        out.append((display, shared_text, sub_lines))
+    return out
+
+
+def _decompose_narrative_positions(job: Job, base: dict) -> list[dict]:
+    """Özel şartlar bölümünde pozisyonlar numaralı başlıklarla anlatılmışsa (tablosuz) her birini ayırır."""
+    text = base.get("description") or ""
+    lines = text.splitlines()
+    start_idx = next((i for i, line in enumerate(lines) if _SPECIAL_START.match(normalize_text(line).strip())), None)
+    if start_idx is None:
+        return []
+    end_idx = next(
+        (i for i in range(start_idx + 1, len(lines)) if _SPECIAL_END.match(normalize_text(lines[i]).strip())),
+        len(lines),
+    )
+    special_lines = lines[start_idx + 1:end_idx]
+    top_blocks: list[tuple[str, list[str]]] = []
+    cur_title: str | None = None
+    cur_lines: list[str] = []
+    for line in special_lines:
+        match = _TOP_NUM_POS.match(line)
+        if match and line == line.upper():
+            if cur_title is not None:
+                top_blocks.append((cur_title, cur_lines))
+            raw_title = " ".join(match.group(2).split()).strip(" -:")
+            cur_title = raw_title.title() if raw_title.isupper() else raw_title
+            cur_lines = []
+        elif cur_title is not None:
+            cur_lines.append(line)
+    if cur_title is not None:
+        top_blocks.append((cur_title, cur_lines))
+
+    if len(top_blocks) < 3:
+        return []
+
+    preamble = "\n".join(line.strip() for line in lines[:start_idx] if line.strip())
+    expanded: list[tuple[str, str, list[str]]] = []
+    for top_title, block_lines in top_blocks:
+        expanded.extend(_split_sub_positions(top_title, block_lines))
+
+    results: list[dict] = []
+    for index, (pos_title, group_shared, own_lines) in enumerate(expanded, 1):
+        own_text = "\n".join(own_lines).strip()
+        if not own_text:
+            continue
+        kpss_type = _infer_row_kpss_type(base.get("kpss_score_type", ""), pos_title, own_text)
+        results.append({
+            **base,
+            "sub_id": f"{job.id}-narrative-{index}",
+            "title": f"{job.title} — {pos_title}",
+            "position": pos_title[:200],
+            "kpss_score_type": kpss_type,
+            "education_requirement": own_text[:1000],
+            "description": "\n".join(filter(None, (preamble, group_shared, own_text))),
+            "position_specific": True,
+        })
+    return results if len(results) >= 3 else []
 
 
 _CONDITION_CELL = re.compile(

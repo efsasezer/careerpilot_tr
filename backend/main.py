@@ -615,6 +615,38 @@ def calendar(start: date, end: date, db: Session = Depends(get_db)):
             "organization": item["organization"], "job_title": item["title"].split(" — ")[0], "category": item["category"],
             "tracking": item["tracking"], "cancelled": False, "readonly": True,
         })
+    account_start = datetime.combine(start, datetime.min.time())
+    account_end = datetime.combine(end + timedelta(days=1), datetime.min.time())
+    for row in db.scalars(select(AccountApplication).where(
+        AccountApplication.section.in_(("applications", "cancelled")),
+        AccountApplication.changed_at >= account_start,
+        AccountApplication.changed_at < account_end,
+    )).all():
+        current = [f"Durum: {row.status}" if row.status else "", f"Sonuç: {row.result}" if row.result else ""]
+        previous = [
+            f"Önceki durum: {row.previous_status}" if row.previous_status else "",
+            f"Önceki sonuç: {row.previous_result}" if row.previous_result else "",
+        ]
+        if row.status_detail:
+            current.append(f"Ayrıntı: {row.status_detail}")
+        evidence = " · ".join(part for part in (*current, *previous) if part)
+        changed_at = row.changed_at
+        if changed_at is None or not evidence:
+            continue
+        result_changed = (row.result or "") != (row.previous_result or "") and bool(row.result or row.previous_result)
+        changed = bool(row.previous_status or row.previous_result)
+        subject = "sonucu" if result_changed else "başvuru durumu"
+        action = "güncellendi" if changed else "aktarıldı"
+        item = by_job.get(row.job_id)
+        result.append({
+            "id": -(3_000_000 + row.id), "job_id": row.job_id, "kind": "account_update",
+            "label": f"Kariyer Kapısı {subject} {action} · aktarımda fark edildi",
+            "date": changed_at.date().isoformat(), "end_date": None, "time": changed_at.strftime("%H:%M"),
+            "evidence": evidence, "url": "", "source": "account", "user_edited": False, "verified": True,
+            "previous_date": None, "organization": row.organization or "Kariyer Kapısı",
+            "job_title": row.title or row.position or "Başvuru kaydı",
+            "category": item["category"] if item else "UYGUN", "tracking": "applied", "cancelled": False, "readonly": True,
+        })
     for row in db.scalars(select(AccountApplication).where(
         AccountApplication.section == "exams", AccountApplication.exam_date >= start, AccountApplication.exam_date <= end,
     )).all():

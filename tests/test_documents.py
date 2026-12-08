@@ -549,3 +549,15 @@ def test_document_rows_reach_matches_api_without_sharing_adjacent_requirements()
     assert electrical["quota"] == "6"
     assert electrical["city"] == "Afyon (1), Kastamonu (1)"
     assert electrical["match"]["education"]["status"] == "not_met"
+
+
+def test_distribution_pivot_table_is_not_parsed_as_position_rows():
+    matrix = [
+        ["POZİSYONUN BULUNDUĞU BİRİM", "BÜRO PERSONELİ", "MÜHENDİS", "BİRİM TOPLAM POZİSYON SAYISI"],
+        ["DESTEK HİZMETLERİ DAİRESİ BAŞKANLIĞI", "10", "2", "12"],
+        ["ANKARA VALİLİĞİ", "5", "1", "6"],
+    ]
+    rows, mapping = documents._generic_table_positions(matrix)
+    assert rows == []
+    assert "title" not in (mapping or {})
+    assert "quota" not in (mapping or {})
