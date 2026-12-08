@@ -558,10 +558,10 @@ _GENERIC_COLUMNS = (
     # (alan, başlıkta aranan kökler, başlıkta bulunmaması gerekenler)
     ("kpss_type", ("puan tur", "puan turu", "kpss turu"), ()),
     ("minimum", ("taban puan", "asgari puan", "en az puan", "taban"), ()),
-    ("quota", ("adedi", "adet", "sayisi", "kontenjan", "kisi sayisi"), ("sira",)),
+    ("quota", ("adedi", "adet", "sayisi", "kontenjan", "kisi sayisi"), ("sira", "toplam")),
     ("gender", ("cinsiyet",), ()),
     ("requirement", ("nitelik", "nitelig", "ogrenim", "mezuniyet", "aranan sart", "ozel sart", "aranilan", "bolum", "egitim durumu"), ()),
-    ("title", ("unvan", "pozisyon", "kadro adi", "meslek"), ("sayisi", "adedi", "kodu")),
+    ("title", ("unvan", "pozisyon", "kadro adi", "meslek"), ("sayisi", "adedi", "kodu", "birim", "kurum", "bulundug", "toplam")),
     ("city", ("gorev yeri", "atanacag", "calisacagi", "birim", "il/ilce"), ()),
     # Akademik ilanlarda lisansüstü ve deneyim şartı bu sütunda yazar ("Açıklama", "İlan şartı").
     ("conditions", ("aciklama", "ilan sarti", "ozel sart", "aranan nitelik", "aranan sart", "nitelik", "sartlar"), ()),

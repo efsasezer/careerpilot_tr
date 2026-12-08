@@ -680,3 +680,105 @@ def test_marmara_universitesi_recruitment_method_is_kpss_plus_sozlu():
         "KPSS puan sıralaması sonrası sözlü sınav yapılacaktır.",
     )
     assert method == "KPSS puan sıralaması + sözlü sınav"
+
+
+def test_narrative_multi_position_decomposition_isolates_requirements():
+    from backend.matching import decompose_job_positions
+
+    description = """
+    A) GENEL ŞARTLAR
+    1. 2026 yılı KPSS (B) grubu sınavlarından Lisans için KPSS-P3, Ön Lisans için KPSS-P93 puan türünden en az 60 puan almış olmak.
+    C) ÖZEL ŞARTLAR
+    1- PROGRAMCI
+    a) Fakültelerin Bilgisayar Mühendisliği, Yazılım Mühendisliği bölümlerinden mezun olmak,
+    b) Yabancı Dil Seviye Tespit Sınavından en az (D) düzeyinde İngilizce YDS/e-YDS belgesine sahip olmak.
+    2- MÜHENDİS
+    Mühendis (Makine):
+    Fakültelerin Makine Mühendisliği bölümünden mezun olmak.
+    Mühendis (Bilgisayar):
+    Fakültelerin Bilgisayar Mühendisliği, Bilgisayar Bilimi ve Mühendisliği bölümlerinden mezun olmak.
+    3- DİĞER TEKNİK HİZMET PERSONELİ
+    Diğer Teknik Hizmet Personeli (Grafiker):
+    Fakültelerin Grafik, Grafik Tasarım programlarından mezun olmak.
+    Diğer Teknik Hizmet Personeli (İstatistikçi):
+    Fakültelerin İstatistik bölümünden mezun olmak.
+    4- BÜRO PERSONELİ
+    Büro Personeli (Lisans Mezunları İçin):
+    Hukuk, İktisat bölümlerinden mezun olmak.
+    Ön Lisans (Diğer) Mezunları İçin:
+    Bilgisayar Teknolojisi, Bilişim Sistemleri ve Teknolojileri bölümlerinden ön lisans mezunu olmak.
+    D) BAŞVURU ŞEKLİ
+    Başvurular Kariyer Kapısı üzerinden yapılır.
+    """
+    j = Job(
+        id=999,
+        sector="public",
+        organization="İçişleri Bakanlığı",
+        title="İçişleri Bakanlığı 1170 Sözleşmeli Personel Alım İlanı",
+        description=description,
+        kpss_score_type="P3/P93",
+        source_url="",
+        source_name="İlan.gov.tr",
+    )
+    cand = profile(
+        department="Bilgisayar Mühendisliği",
+        department_aliases="yazılım mühendisliği,bilişim",
+        kpss_p3=87.66,
+        kpss_year=2026,
+        yds_score=None,
+    )
+    positions = decompose_job_positions(j, [], {})
+    by_name = {p["position"]: classify_public_job(p, cand) for p in positions}
+    kpss_by_name = {p["position"]: p["kpss_score_type"] for p in positions}
+
+    assert by_name["Mühendis (Bilgisayar)"]["category"] == UYGUN
+    assert by_name["Programci"]["category"] == POTANSIYEL
+    assert any(r["name"] == "YDS" and r["status"] == "unknown" for r in by_name["Programci"]["requirements"])
+    assert by_name["Mühendis (Makine)"]["category"] == DEGIL
+    assert by_name["Diğer Teknik Hizmet Personeli (Grafiker)"]["category"] == DEGIL
+    buro_key = next(k for k in by_name if "Ön Lisans (Diğer)" in k)
+    assert kpss_by_name[buro_key] == "P93"
+    assert not buro_key.lower().endswith("için)")
+    assert by_name[buro_key]["category"] == DEGIL
+
+
+def test_non_employment_and_notice_records_never_become_uygun():
+    cand = profile(gender="Kadın", kpss_p3=87.66, kpss_year=2026)
+
+    for title, desc in (
+        ("Düzeltme İlanı (Belediye Başkanlığı)", "Son başvuru tarihi uzatılmıştır. Adaylarda 35 yaş şartı aranmaz."),
+        ("Bireysel Danışmanlık Hizmeti Alım İlanı", "Danışmanlık hizmeti alımı için ilgi bildirimine davet edilmektedir."),
+        ("TÜRMOB Yeminli Mali Müşavirlik Sınav Duyurusu", "Sınava katılacak adayların lisans mezunu olması gerekir."),
+    ):
+        r = classify_public_job(job(title=title, description=desc), cand)
+        assert r["category"] != UYGUN, f"{title} UYGUN olmamalı"
+
+    pilot = classify_public_job(
+        job(title="Emniyet Genel Müdürlüğü Sözleşmeli Pilot Alımı", description="2026 KPSS P3 puanı aranmaz."),
+        cand,
+    )
+    assert pilot["category"] == DEGIL
+
+    erbas = classify_public_job(
+        job(
+            title="Jandarma Genel Komutanlığı Uzman Erbaş Temin İlanı",
+            description="Sözleşmeli uzman erbaş (erkek) alımı yapılacaktır. Lise mezunu olmak.",
+        ),
+        cand,
+    )
+    assert erbas["category"] == DEGIL
+
+
+def test_prohibition_on_student_enrollment_does_not_match_any_program():
+    cand = profile(kpss_p3=87.66, kpss_year=2026)
+    j = job(
+        title="Üniversite Rektörlüğü Sözleşmeli Personel Alım İlanı",
+        description=(
+            "Ortaöğretim için 2026 KPSS-P94, Ön Lisans için 2026 KPSS-P93, Lisans için 2026 KPSS-P3 puanı esas alınacaktır. "
+            "Destek Personeli kadrolarına başvuran adayların herhangi bir önlisans veya lisans programlarında kayıtlı öğrenci "
+            "ve yükseköğretim mezunu olmamak şartını taşıması gerekir."
+        ),
+    )
+    r = classify_public_job(j, cand)
+    assert r["category"] != UYGUN
+    assert r["education"]["status"] == "unknown"

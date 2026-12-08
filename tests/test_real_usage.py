@@ -543,6 +543,31 @@ def test_first_import_highlights_existing_results_as_new(client, db):
     assert "Aday KPSS Puan Sıralamasına Giremedi" in alert["detail"]
 
 
+def test_imported_account_results_and_changes_appear_on_calendar(client, db):
+    client.post("/account/kariyer-kapisi/paste", json={"section": "applications", "text": EXAMPLE_A})
+    record = next(item for item in client.get("/account/kariyer-kapisi").json()["items"] if "TÜRKİYE ŞEKER" in item["organization"])
+    day = record["changed_at"][:10]
+
+    def account_events():
+        return [
+            event for event in client.get(f"/calendar?start={day}&end={day}").json()["events"]
+            if event["source"] == "account" and event["kind"] == "account_update"
+        ]
+
+    event, = account_events()
+    assert event["date"] == day
+    assert "Kariyer Kapısı sonucu aktarıldı" in event["label"]
+    assert "Aday KPSS Puan Sıralamasına Giremedi" in event["evidence"]
+    assert "Değerlendirme Aşaması Yoktur" in event["evidence"]
+
+    updated = EXAMPLE_A.replace("Değerlendirme Aşaması Yoktur", "Yedek listede 1. sırada")
+    client.post("/account/kariyer-kapisi/paste", json={"section": "applications", "text": updated})
+    event, = account_events()
+    assert "Kariyer Kapısı sonucu güncellendi" in event["label"]
+    assert "Önceki sonuç: Değerlendirme Aşaması Yoktur" in event["evidence"]
+    assert "Sonuç: Yedek listede 1. sırada" in event["evidence"]
+
+
 def test_import_never_overwrites_manual_decisions_notes_or_saved_state(client, db):
     afad, _ = _pool(db)
     client.patch(f"/jobs/{afad.id}/tracking", json={"saved": True, "notes": "belgeleri hazırla", "stage": "awaiting"})
@@ -563,7 +588,10 @@ def test_cancelled_and_exam_sections_are_imported_and_exam_reaches_the_calendar_
     items = client.get("/account/kariyer-kapisi").json()["items"]
     assert sorted(item["section"] for item in items) == ["cancelled", "exams"]
     events = [e for e in client.get("/calendar?start=2026-12-01&end=2026-12-31").json()["events"] if e["source"] == "account"]
-    assert len(events) == 1 and (events[0]["date"], events[0]["time"]) == ("2026-12-12", "10:00")
+    exams = [event for event in events if event["kind"] == "exam"]
+    updates = [event for event in events if event["kind"] == "account_update"]
+    assert len(exams) == 1 and (exams[0]["date"], exams[0]["time"]) == ("2026-12-12", "10:00")
+    assert len(updates) == 1 and "Durum: İptal Edildi" in updates[0]["evidence"]
 
 
 def test_stale_import_is_reported(client, db, monkeypatch):

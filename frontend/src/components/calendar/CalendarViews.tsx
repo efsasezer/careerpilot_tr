@@ -30,7 +30,8 @@ function range(view: CalendarView, cursor: string): [string, string] {
 
 function visibleEvent(event: CalendarEvent, includeAll: boolean, hiddenFilters: CalendarFilter[]) {
   const filter = EVENT_FILTER_GROUP[event.kind];
-  return (includeAll || event.category !== "UYGUN DEĞİL") && (!filter || !hiddenFilters.includes(filter));
+  return (event.source === "account" || includeAll || event.category !== "UYGUN DEĞİL")
+    && (!filter || !hiddenFilters.includes(filter));
 }
 
 function indexCalendar(data: CalendarData | undefined, start: string, end: string, includeAll: boolean, hiddenFilters: CalendarFilter[]) {
@@ -217,6 +218,7 @@ function DayItems({ day, events, tasks, compact = false, onEditTask }: {
             <span className="day-item-kind">{event.time || "Tüm gün"} · {event.label}{event.end_date && event.end_date !== event.date ? ` (${shortDay.format(asDate(event.date))} – ${shortDay.format(asDate(event.end_date))})` : ""}</span>
             <strong>{event.organization}</strong>
             {!compact && <span>{event.job_title}</span>}
+            {!compact && event.source === "account" && event.evidence && <span className="day-item-evidence">{event.evidence}</span>}
             {!compact && event.url && <a href={event.url} target="_blank" rel="noreferrer">{event.url.replace(/^https?:\/\//, "")} <ExternalLink size={12} /></a>}
             {editing === event.id && (
               <form className="inline-form" onSubmit={(submit) => {
