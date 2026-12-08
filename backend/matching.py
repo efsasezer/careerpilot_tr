@@ -7,11 +7,13 @@ from datetime import date
 from hashlib import sha256
 import json
 import re
+from types import SimpleNamespace
 import threading
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from .documents import describe_parse_report
 from .eligibility import (
     build_candidate_profile,
     classify_public_job,
@@ -25,7 +27,8 @@ from .models import (
 )
 from .sync import _role_words, organization_key
 
-CATEGORY_ORDER = {"UYGUN": 0, "POTANSİYEL OLARAK UYGUN": 1, "UYGUN DEĞİL": 2}
+# DEĞERLENDİRİLEMEDİ: ilan ya da eki okunamadığı için uygunluk kararı verilemedi (doğrulanmalı ile karıştırılmaz).
+CATEGORY_ORDER = {"UYGUN": 0, "POTANSİYEL OLARAK UYGUN": 1, "DEĞERLENDİRİLEMEDİ": 2, "UYGUN DEĞİL": 3}
 CITIES = (
     "adana", "adiyaman", "afyonkarahisar", "agri", "aksaray", "amasya", "ankara", "antalya", "ardahan", "artvin",
     "aydin", "balikesir", "bartin", "batman", "bayburt", "bilecik", "bingol", "bitlis", "bolu", "burdur", "bursa",
@@ -84,11 +87,11 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
     """Belgedeki kadro tablosu varsa her satırı ayrı pozisyon olarak döndürür."""
     base = _base_position(job)
     shared_text = "\n".join(document.shared_requirements for document in documents if document.shared_requirements)
-    rows = [
+    rows = _repair_rows([
         (document, position)
         for document in documents
         for position in positions_by_document.get(document.id, [])
-    ]
+    ])
     # Güvenlik: farklı unvanlı satırların hepsi aynı nitelik metnini taşıyorsa veya
     # satırların hiçbiri gerçek öğrenim/nitelik metni içermiyorsa (ör. il/birim dağılım matrisi)
     # tablo yanlış ayrıştırılmıştır; ilan bütün metniyle değerlendirilir.
@@ -118,7 +121,7 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
         ]
         if extra:
             base["description"] = "\n".join(filter(None, (base["description"], *extra)))[:120_000]
-        narrative = _decompose_narrative_positions(job, base)
+        narrative = _decompose_narrative_positions(job, base) or _decompose_group_blocks(job, base)
         return narrative if narrative else [base]
 
     # Aynı tablo iki ayrı ekte yer alıyorsa satırlar bir kez sayılır; aynı belgedeki
@@ -139,7 +142,11 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
             "position": title[:200],
             "quota": row.quota or job.quota or None,
             "city": row.city or job.city or None,
-            "kpss_score_type": row.kpss_score_type or job.kpss_score_type or "",
+            # "Lisans için P3, ön lisans için P93" diyen ilanda satırın düzeyi puan türünü belirler.
+            "kpss_score_type": _infer_row_kpss_type(
+                row.kpss_score_type or job.kpss_score_type or "", title,
+                " ".join(filter(None, (row.education_requirement, row.requirements_text))),
+            ),
             "kpss_min_score": row.kpss_min_score if row.kpss_min_score is not None else job.kpss_min_score,
             "education_requirement": row.education_requirement or job.education_requirement or "",
             "qualification_codes": row.qualification_codes or job.qualification_codes or "",
@@ -147,6 +154,11 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
             # bölümleri bu pozisyona karışmasın diye ilanın tam metni eklenmez.
             "description": "\n".join(filter(None, (shared_text, row.requirements_text, conditions))),
             "row_conditions": conditions,
+            "segments": [
+                {"label": f"Kadro tablosu, {row.row_index}. satır ({document.title or 'resmî ilan metni'})",
+                 "text": "\n".join(filter(None, (row.requirements_text, conditions, row.education_requirement))), "url": document.document_url},
+                {"label": "Belgedeki ortak şartlar (tablo dışı metin)", "text": shared_text},
+            ],
             "position_specific": bool(row.education_requirement),
             "source_document_id": document.id,
             "basis": {"document_title": document.title or "Resmî ilan metni", "document_url": document.document_url, "table_row": row.row_index},
@@ -156,11 +168,121 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
     return result
 
 
+_LEVEL_ONLY = re.compile(r"(?:lisans|on\s*lisans|onlisans|ortaogretim|lise|ilkogretim)")
+_CALENDAR_CELL = re.compile(r"^(?:ilan tarihi|son basvuru tarihi|basvuru (?:baslangic|bitis)\w*|on degerlendirme|nihai degerlendirme|giris sinavi|sinav tarihi|sonuc)")
+_DATE_ONLY = re.compile(r"^\d{1,2}[./]\d{1,2}[./]\d{4}$")
+
+
+def _repair_rows(rows: list) -> list:
+    """Kayıtlı tablo satırlarındaki bilinen okuma kusurlarını (veritabanına dokunmadan) düzeltir.
+
+    * Takvim tablosunun satırları ("İlan Tarihi | 09.11.2026") kadro değildir.
+    * "BİRİM | ADET" biçimindeki satır, bir önceki kadronun başka birimdeki kontenjanıdır.
+    * Öğrenim sütununa yalnızca düzey ("LİSANS") düşmüşse asıl bölüm şartı yandaki hücrededir.
+    * Unvan sütunu tanınmadıysa ("Çalıştırılacağı Hizmet Türü") unvan ilk hücrededir.
+    * Aynı bölüm satırı iki tabloda (kontenjan tablosu + KPSS tablosu) geçiyorsa tek kadrodur.
+    """
+    repaired = []
+    for document, row in rows:
+        try:
+            cells = json.loads(row.raw_cells or "{}")
+        except ValueError:
+            cells = {}
+        values = [" ".join(str(cells[key] or "").split()) for key in sorted(cells, key=lambda k: int(k) if str(k).isdigit() else 0)]
+        filled = [value for value in values if value]
+        title = (row.position_title or "").strip()
+        education = (row.education_requirement or "").strip()
+        requirements_text = row.requirements_text or ""
+        if _DATE_ONLY.match(title) or (filled and _CALENDAR_CELL.match(normalize_text(filled[0]))):
+            continue
+        previous = repaired[-1] if repaired and repaired[-1][0].id == document.id else None
+        if previous and not education and len(filled) == 2 and filled[1].isdigit() and not re.search(r"mezun|lisans", normalize_text(filled[0])):
+            unit = filled[0]
+            if normalize_text(unit) not in normalize_text(previous[1].city or ""):
+                previous[1].city = ", ".join(filter(None, (previous[1].city, unit)))[:300]
+            continue
+        if education and _LEVEL_ONLY.fullmatch(" ".join(normalize_text(education).split())):
+            detail = max((value for value in values if "mezun" in normalize_text(value)), key=len, default="")
+            if detail:
+                requirements_text = " ".join(filter(None, (education, detail)))
+                education = f"{education} {detail}"
+        if not education:
+            # "UZMAN PERSONEL - 3 (İktisat, İşletme, … Lisans Programları)": bölüm listesi unvanın parantezindedir.
+            listed = re.search(r"\(([^()]{8,400}?(?:ön\s*)?lisans\s+program\w*)\)\s*$", " ".join(title.split()), re.I)
+            if listed:
+                education = requirements_text = listed.group(1)
+        first = values[0] if values else ""
+        if first and education and normalize_text(title) and normalize_text(education).startswith(normalize_text(title)) \
+                and normalize_text(first) not in normalize_text(education) and len(first) <= 120 and re.search(r"[^\W\d]{3}", first):
+            title = first
+        repaired.append((document, SimpleNamespace(
+            row_index=row.row_index, position_title=title, education_requirement=education, quota=row.quota,
+            kpss_score_type=row.kpss_score_type, kpss_min_score=row.kpss_min_score, city=row.city,
+            qualification_codes=row.qualification_codes, requirements_text=requirements_text, raw_cells=row.raw_cells,
+            written_exam_invite_text=row.written_exam_invite_text, written_exam_invite_count=row.written_exam_invite_count,
+        )))
+    # Aynı belgede aynı unvan + aynı bölüm iki tabloda geçiyorsa ve biri puan türünü, diğeri kontenjanı taşıyorsa birleştirilir.
+    merged = []
+    for document, row in repaired:
+        title, education = normalize_text(row.position_title), normalize_text(row.education_requirement)
+        kept = next((other for doc, other in merged if doc.id == document.id and education
+                     and normalize_text(other.position_title) == title
+                     and bool(other.kpss_score_type) != bool(row.kpss_score_type)
+                     and (normalize_text(other.education_requirement).startswith(education)
+                          or education.startswith(normalize_text(other.education_requirement)))), None)
+        if kept is not None:
+            kept.kpss_score_type = kept.kpss_score_type or row.kpss_score_type
+            kept.kpss_min_score = kept.kpss_min_score if kept.kpss_min_score is not None else row.kpss_min_score
+            kept.quota = kept.quota or row.quota
+            continue
+        merged.append((document, row))
+    return merged
+
+
 _SPECIAL_START = re.compile(r"^(?:[a-z]\)\s*)?(?:ozel sartlar|pozisyon\w*\s+iliskin\s+ozel\s+sartlar|aranan nitelik\w*)\s*:?$")
 _SPECIAL_END = re.compile(
     r"^(?:[c-z]\)\s*(?:basvuru|sinav|degerlendirme|itiraz|duyuru|sozlu)|ek\s*-\s*1(?:/[a-z])?\b|20\d{2}\s+yili\s+4/b)"
 )
 _TOP_NUM_POS = re.compile(r"^\s*(\d{1,2})\s*[-–.)]\s*([A-ZÇĞİÖŞÜ][A-ZÇĞİÖŞÜ0-9\s/()\-]{2,80}?)\s*:?\s*$")
+_TOP_NUM_POS_MIXED = re.compile(
+    r"^\s*(\d{1,2})\s*[-–.)]\s*([A-ZÇĞİÖŞÜ][A-ZÇĞİÖŞÜ0-9\s/\-]{2,70}?(?:\s*\([^)\n]{2,40}\))?)\s*:?\s*$"
+)
+
+
+_TR_LOWER = str.maketrans({"I": "ı", "İ": "i"})
+
+
+def _tr_title(text: str) -> str:
+    """Büyük harfli unvanı Türkçe kurallarla baş harfi büyük yazar ("ARŞİV UZMANI" -> "Arşiv Uzmanı").
+
+    `str.title()` "İ" harfini noktalı birleşik karaktere, "I" harfini "i"ye çevirir ("Arşi̇v Uzmani").
+    Parantez içindeki açıklama olduğu gibi bırakılır.
+    """
+    def word(match):
+        value = match.group(0)
+        if value != value.upper():
+            return value
+        return value[0] + value[1:].translate(_TR_LOWER).lower()
+    head, bracket, tail = text.partition("(")
+    titled = re.sub(r"[^\W\d_]+", word, head)
+    return re.sub(r"(?<=\s)(Ve|Veya|İle)(?=\s)", lambda match: match.group(1).translate(_TR_LOWER).lower(), titled) + bracket + tail
+
+
+def _top_heading(line: str):
+    """Numaralı unvan başlığı ("3-PROGRAMCI:"). Unvan büyük harfle yazılır; parantez içindeki
+    açıklama küçük harf içerebilir ("13-KORUMA VE GÜVENLİK GÖREVLİSİ (Silahlı):"). Parantez dışı
+    küçük harf içeren satırlar ("1- Lise ve dengi okul mezunu olmak,") başlık değildir."""
+    match = _TOP_NUM_POS.match(line)
+    if match and line == line.upper():
+        return match
+    match = _TOP_NUM_POS_MIXED.match(line)
+    if match:
+        outside = re.sub(r"\([^)]*\)", "", match.group(2))
+        if outside == outside.upper() and re.search(r"[A-ZÇĞİÖŞÜ]{3}", outside):
+            return match
+    return None
+
+
 _SUB_POS = re.compile(
     r"^(?![a-zçğıöşü]\))(?!(?:genel|ortak|ozel|basvuru)\s+sart)[A-ZÇĞİÖŞÜ][A-Za-zÇĞİÖŞÜçğıöşü0-9\s/()\-–]{2,85}:\s*$"
 )
@@ -241,12 +363,12 @@ def _decompose_narrative_positions(job: Job, base: dict) -> list[dict]:
     cur_title: str | None = None
     cur_lines: list[str] = []
     for line in special_lines:
-        match = _TOP_NUM_POS.match(line)
-        if match and line == line.upper():
+        match = _top_heading(line)
+        if match:
             if cur_title is not None:
                 top_blocks.append((cur_title, cur_lines))
             raw_title = " ".join(match.group(2).split()).strip(" -:")
-            cur_title = raw_title.title() if raw_title.isupper() else raw_title
+            cur_title = _tr_title(raw_title)
             cur_lines = []
         elif cur_title is not None:
             cur_lines.append(line)
@@ -276,8 +398,91 @@ def _decompose_narrative_positions(job: Job, base: dict) -> list[dict]:
             "education_requirement": own_text[:1000],
             "description": "\n".join(filter(None, (preamble, group_shared, own_text))),
             "position_specific": True,
+            "segments": [
+                {"label": f"Kadroya özel şartlar: {pos_title}", "text": own_text},
+                {"label": "Unvan grubunun ortak şartları", "text": group_shared},
+                {"label": "İlanın genel şartları (özel şartlardan önceki bölüm)", "text": preamble},
+            ],
         })
     return results if len(results) >= 3 else []
+
+
+_GROUP_LINE = re.compile(r"^\s*\d{1,2}\s*[.)]?\s*grup\s*:?\s*$")
+_FIELD_LINE = re.compile(r"^\s*(unvan\w*|pozisyon\w*(?:\s+unvan\w*)?|kadro\s+unvan\w*)\s*:\s*(\S.{1,120})$")
+_BLOCK_END = re.compile(r"^\s*\d{1,2}\s*[-–.)]\s*[A-ZÇĞİÖŞÜ][A-ZÇĞİÖŞÜ0-9\s,/()\-]{8,}$")
+_BLOCK_FIELDS = (
+    ("quota", re.compile(r"^\s*(?:kadro|pozisyon|alinacak)\s*(?:adedi|sayisi)\s*:\s*(\d{1,4})")),
+    ("level", re.compile(r"^\s*ogrenim\s*(?:grubu|durumu|duzeyi)\s*:\s*(.+)$")),
+    ("method", re.compile(r"^\s*sinav\s*(?:usulu|sekli|turu)\s*:\s*(.+)$")),
+)
+
+
+def _decompose_group_blocks(job: Job, base: dict) -> list[dict]:
+    """Kadrolar "Unvanı: … / Kadro Adedi: … / Özel Şartları: …" bloklarıyla yazılmışsa her bloğu ayrı kadro yapar.
+
+    Bloklar ayrılmazsa bütün grupların şartları (başka unvanın sertifikası, ehliyeti, yaş sınırı, KPSS türü)
+    tek bir kadroya yüklenir. Bir blok, sonraki "Unvanı:" satırında ya da büyük harfli numaralı ana başlıkta
+    ("2- SINAVA KATILACAK ADAYLARDA ARANACAK GENEL ŞARTLAR") biter; ana başlıktan sonrası ortak metindir.
+    """
+    lines = (base.get("description") or "").splitlines()
+    normalized = [normalize_text(line).strip() for line in lines]
+    starts = [index for index, line in enumerate(normalized) if _FIELD_LINE.match(line) and line.startswith("unvan")]
+    if len(starts) < 2:
+        return []
+    blocks: list[tuple[int, int]] = []
+    for position, start in enumerate(starts):
+        limit = starts[position + 1] if position + 1 < len(starts) else len(lines)
+        end = limit
+        for index in range(start + 1, limit):
+            if _GROUP_LINE.match(normalized[index]) or (_BLOCK_END.match(lines[index].strip()) and lines[index].strip() == lines[index].strip().upper()):
+                end = index
+                break
+        blocks.append((start, end))
+    first = starts[0] - 1 if starts[0] > 0 and _GROUP_LINE.match(normalized[starts[0] - 1]) else starts[0]
+    # Ortak metin: ilk bloktan önceki giriş + son bloğun bittiği yerden sonraki genel şartlar.
+    shared_lines = [line.strip() for line in lines[:first] + lines[blocks[-1][1]:] if line.strip() and not _GROUP_LINE.match(normalize_text(line).strip())]
+    shared_text = "\n".join(shared_lines)
+    results = []
+    for index, (start, end) in enumerate(blocks, 1):
+        name = _FIELD_LINE.match(normalized[start])
+        raw_name = lines[start].split(":", 1)[1].strip(" .:")
+        if not name or not raw_name:
+            continue
+        own_lines = [line.strip() for line in lines[start + 1:end] if line.strip()]
+        fields = {}
+        for line in own_lines:
+            line_norm = normalize_text(line).strip()
+            for key, pattern in _BLOCK_FIELDS:
+                found = pattern.match(line_norm)
+                if found and key not in fields:
+                    fields[key] = line.split(":", 1)[1].strip() if key != "quota" else found.group(1)
+        own_text = "\n".join(own_lines)
+        own_norm = normalize_text(own_text)
+        # Öğrenim şartı: bloğun mezuniyet/bölüm satırları ("Kadro Adedi" gibi alan satırları eğitim kanıtı değildir).
+        education_lines = [
+            line for line in own_lines
+            if re.search(r"mezun|bolum|fakulte|yuksek\s*okul|ogrenim\s*(?:grubu|durumu|duzeyi)", normalize_text(line))
+        ]
+        kinds = sorted(set(f"P{int(number)}" for number in re.findall(r"(?:kpss\s*-?\s*)p\s?-?(\d{1,3})(?!\d)", own_norm)))
+        # Blokta KPSS geçmiyorsa (ör. "Sınav Usulü: Uygulamalı + Sözlü Sınav") ilanın genel KPSS türü bu kadroya yüklenmez.
+        results.append({
+            **base,
+            "sub_id": f"{job.id}-group-{index}",
+            "title": f"{job.title} — {raw_name}",
+            "position": raw_name[:200],
+            "quota": fields.get("quota") or base.get("quota"),
+            "kpss_score_type": "/".join(kinds),
+            "kpss_min_score": base.get("kpss_min_score") if kinds else None,
+            "kpss_not_required": not kinds and "kpss" not in own_norm,
+            "education_requirement": "\n".join(education_lines)[:1000] or own_text[:1000],
+            "description": "\n".join(filter(None, (own_text, shared_text))),
+            "position_specific": True,
+            "segments": [
+                {"label": f"Kadroya özel şartlar: {raw_name}", "text": own_text},
+                {"label": "İlanın ortak / genel şartları", "text": shared_text},
+            ],
+        })
+    return results if len(results) >= 2 else []
 
 
 _CONDITION_CELL = re.compile(
@@ -666,7 +871,7 @@ def refresh_cached_job(db: Session, job_id: int) -> None:
 
         for old_key, cached in matching_entries:
             new_jobs = []
-            counts = {"UYGUN": 0, "POTANSİYEL OLARAK UYGUN": 0, "UYGUN DEĞİL": 0}
+            counts = {"UYGUN": 0, "POTANSİYEL OLARAK UYGUN": 0, "DEĞERLENDİRİLEMEDİ": 0, "UYGUN DEĞİL": 0}
             for item in cached["jobs"]:
                 if item["parent_job_id"] == job_id:
                     record = job_verifications.get(item["id"]) or job_verifications.get("")
@@ -707,7 +912,8 @@ def refresh_cached_job(db: Session, job_id: int) -> None:
             _CACHE.pop(old_key, None)
             _CACHE[new_key] = {
                 **cached,
-                "counts": {"total": len(new_jobs), **counts, "education_count": cached["counts"].get("education_count", 0)},
+                "counts": {"total": len(new_jobs), **counts, "education_count": cached["counts"].get("education_count", 0),
+                           "unreadable_jobs": len({item["parent_job_id"] for item in new_jobs if item.get("evaluation") == "incomplete"})},
                 "jobs": new_jobs,
             }
 
@@ -805,7 +1011,8 @@ def _build_matches(db: Session, *, full: bool, today: date, cache_key, stored_pr
     if only_job_ids is not None:
         hidden = set()
         jobs = [job for job in jobs if job.id in set(only_job_ids)]
-    counts = {"UYGUN": 0, "POTANSİYEL OLARAK UYGUN": 0, "UYGUN DEĞİL": 0}
+    counts = {"UYGUN": 0, "POTANSİYEL OLARAK UYGUN": 0, "DEĞERLENDİRİLEMEDİ": 0, "UYGUN DEĞİL": 0}
+    unreadable_jobs: set[int] = set()
     items, opportunities = [], []
 
     for job in jobs:
@@ -853,9 +1060,19 @@ def _build_matches(db: Session, *, full: bool, today: date, cache_key, stored_pr
         unread_documents = [d for d in job_documents if d.status in ("unavailable", "unreadable", "partially_read")]
         parse_reasons = [
             f"{d.title or 'Ek belge'}: {reading_problem(d.error, scanned=d.status == 'unreadable')}"
-            if d.status != "partially_read" else f"{d.title or 'Ek belge'}: yalnızca bir bölümü okunabildi"
+            if d.status != "partially_read"
+            else f"{d.title or 'Ek belge'}: yalnızca bir bölümü okunabildi" + (f" — {d.error}" if d.error else "")
             for d in unread_documents
         ]
+        # Okunmuş belgelerde ayrıştırılamayan tablolar: metin okunmuştur, ancak kadrolar satır satır ayrılamamıştır.
+        parse_notes = []
+        for d in job_documents:
+            if d.status == "read" and d.parse_report:
+                try:
+                    report_data = json.loads(d.parse_report)
+                except ValueError:
+                    continue
+                parse_notes.extend(f"{d.title or 'Ek belge'}: {note}" for note in describe_parse_report(report_data))
         if job.id in listing_problems and len((job.description or "").strip()) < 250:
             status_code, error = listing_problems[job.id]
             parse_reasons.insert(0, "İlan ayrıntısı: " + reading_problem(error, scanned=status_code == "unreadable"))
@@ -878,6 +1095,8 @@ def _build_matches(db: Session, *, full: bool, today: date, cache_key, stored_pr
             record = job_verifications.get(position["sub_id"]) or job_verifications.get("")
             effective = DECISION_CATEGORY[record.decision] if record else match["category"]
             counts[effective] += 1
+            if match["evaluation"] == "incomplete":
+                unreadable_jobs.add(job.id)
             verification = None
             if record:
                 stale = bool(record.content_hash) and record.content_hash != content_hash
@@ -945,9 +1164,11 @@ def _build_matches(db: Session, *, full: bool, today: date, cache_key, stored_pr
                     else "ocr" if ocr_scores else "partial" if unread_documents else "ok"
                 ),
                 "parse_reasons": parse_reasons if (unread_documents or match["data_quality"] == "listing_only") else [],
+                "parse_notes": parse_notes,
+                "evaluation": match["evaluation"],
                 "manual_links": manual_links,
                 "review_required": (
-                    (record is None and (match["category"] == "POTANSİYEL OLARAK UYGUN" or match["data_quality"] == "listing_only"))
+                    (record is None and (match["category"] in ("POTANSİYEL OLARAK UYGUN", "DEĞERLENDİRİLEMEDİ") or match["data_quality"] == "listing_only"))
                     or bool(job.cancellation_notice and not cancelled)
                     or bool(verification and verification["stale"])
                 ),
@@ -967,6 +1188,8 @@ def _build_matches(db: Session, *, full: bool, today: date, cache_key, stored_pr
                     "unknown_conditions": match["unknown_conditions"],
                     "general_conditions": match["general_conditions"],
                     "requirements": match["requirements"],
+                    "evaluation": match["evaluation"],
+                    "incomplete_reasons": match["incomplete_reasons"],
                     "education": match["education"] if full else {
                         key: value for key, value in match["education"].items() if key != "requirement"
                     },
@@ -980,7 +1203,8 @@ def _build_matches(db: Session, *, full: bool, today: date, cache_key, stored_pr
 
     result = {
         "profile": profile,
-        "counts": {"total": len(items), **counts, "education_count": len(opportunities)},
+        # unreadable_jobs: okunamadığı için elle kontrol gereken İLAN sayısı (kullanıcının elle verdiği karar bunu gizlemez).
+        "counts": {"total": len(items), **counts, "education_count": len(opportunities), "unreadable_jobs": len(unreadable_jobs)},
         "jobs": items,
         "education_opportunities": opportunities,
         "generated_at": today.isoformat(),

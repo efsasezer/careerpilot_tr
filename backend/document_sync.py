@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from .database import Base, SessionLocal, engine
 from .documents import (
+    describe_parse_report,
     DocumentFetchError,
     DocumentParseError,
     discover_document_links,
@@ -135,10 +136,13 @@ def _sync_document(
         document.title = str(link["title"])[:500]
 
     try:
+        # Okuma raporu olmayan belge eski okuyucuyla okunmuştur (boş sayfalar fark edilmemiş olabilir):
+        # bir kez koşulsuz indirilir ve yeni okuyucuyla yeniden ayrıştırılır.
+        legacy = bool(document.parsed_content_hash) and not document.parse_report
         response = fetch_url(
             url,
-            etag=document.etag or None,
-            last_modified=document.last_modified or None,
+            etag=None if legacy else (document.etag or None),
+            last_modified=None if legacy else (document.last_modified or None),
         )
         if response["not_modified"]:
             document.checked_at = clock.now()
@@ -154,9 +158,15 @@ def _sync_document(
         document.last_modified = str(response["last_modified"] or "")[:200]
         document.checked_at = clock.now()
         document.content_hash = current_hash
-        if current_hash == document.content_hash and document.parsed_content_hash == current_hash:
-            document.status = "read"
-            document.error = ""
+        if current_hash == document.content_hash and document.parsed_content_hash == current_hash and not legacy:
+            # İçerik aynı: önceki okuma sonucu geçerlidir. Yarım okunmuş belge "okundu"ya çevrilmez.
+            try:
+                previous = json.loads(document.parse_report or "{}")
+            except ValueError:
+                previous = {}
+            partial = bool(previous.get("empty_pages") or previous.get("garbled_pages") or previous.get("truncated"))
+            document.status = "partially_read" if partial else "read"
+            document.error = "; ".join(describe_parse_report(previous)) if partial else ""
             report["unchanged"] += 1
             return
 
@@ -164,9 +174,12 @@ def _sync_document(
         document.parsed_content_hash = current_hash
         document.extracted_text = parsed["text"]
         document.shared_requirements = parsed.get("shared_requirements") or ""
+        report_data = parsed.get("report") or {}
+        notes = describe_parse_report(report_data)
+        document.parse_report = json.dumps(report_data or {"kind": "other"}, ensure_ascii=False)
         document.status = "partially_read" if parsed.get("partially_read") else "read"
         document.error = (
-            "Belgenin metninde çözümlenemeyen karakterler var."
+            ("; ".join(notes) or "Belgenin metninde çözümlenemeyen karakterler var.")
             if parsed.get("partially_read") else ""
         )
         _save_document_positions(db, document, parsed["positions"])

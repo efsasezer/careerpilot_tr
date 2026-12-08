@@ -112,6 +112,8 @@ class JobDocument(Base):
     # OCR ile okunduysa ortalama güven (0-1); normal metin çıkarımında boş
     ocr_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     shared_requirements: Mapped[str] = mapped_column(Text, default="")
+    # Okuma raporu (JSON): sayfa sayısı, metinsiz sayfalar, ayrıştırılamayan tablolar. Uygunluk kararından bağımsızdır.
+    parse_report: Mapped[str] = mapped_column(Text, default="")
     error: Mapped[str] = mapped_column(Text, default="")
     checked_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
@@ -172,6 +174,8 @@ class CandidateProfile(Base):
     preferred_locations: Mapped[str] = mapped_column(String(500), default="Türkiye geneli")
     accepts_shifts: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     yds_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Yabancı dil belgesi: "" = bilgi yok, "none" = belgem/puanım yok, "has" = var (puan yds_score alanında)
+    language_state: Mapped[str] = mapped_column(String(10), default="")
     ales_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     # "" (doğrulanmadı) | sayisal | sozel | esit_agirlik
     ales_score_type: Mapped[str] = mapped_column(String(20), default="")

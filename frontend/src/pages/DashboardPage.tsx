@@ -12,7 +12,7 @@ import { addDays, formatDate, formatTimestamp, groupByJob, sortGroups, todayIso 
 const PROFILE_HINTS: Record<string, { filled: (profile: Profile) => boolean; label: string }> = {
   "Sürücü belgesi": { filled: (p) => p.driver_license !== null, label: "Sürücü belgesi bilginizi girin" },
   "KPSS yılı": { filled: (p) => p.kpss_year !== null, label: "KPSS sınav yılınızı girin" },
-  YDS: { filled: (p) => p.yds_score !== null, label: "Yabancı dil puanınızı girin" },
+  YDS: { filled: (p) => p.yds_score !== null || p.language_state === "none", label: "Yabancı dil puanınızı girin" },
   Deneyim: { filled: (p) => p.experience_years !== null, label: "Mesleki deneyim sürenizi girin" },
   Yaş: { filled: (p) => p.age !== null, label: "Yaşınızı girin" },
   Cinsiyet: { filled: (p) => Boolean(p.gender), label: "Cinsiyet bilginizi girin" },

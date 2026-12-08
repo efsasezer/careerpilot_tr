@@ -17,7 +17,7 @@ from .database import IS_SQLITE, Base, SessionLocal, engine, get_db, storage_sta
 from .document_sync import sync_jobs_documents
 from .eligibility import detect_application_status, detect_recruitment_method, parse_kpss_scores
 from .events import EVENT_LABELS, task_occurrences
-from .matching import build_matches, invalidate_cache, job_content_version, job_summaries, refresh_cached_job
+from .matching import CATEGORY_ORDER, build_matches, invalidate_cache, job_content_version, job_summaries, refresh_cached_job
 from .migrate import migrate as run_migrations
 from .models import (
     AccountApplication, Announcement, CandidateProfile, DocumentPosition, Job, JobDocument, JobEvent, Notification,
@@ -566,7 +566,7 @@ def calendar(start: date, end: date, db: Session = Depends(get_db)):
         raise HTTPException(status_code=422, detail="Geçersiz tarih aralığı.")
     matches = build_matches(db, full=False)
     by_job: dict[int, dict] = {}
-    order = {"UYGUN": 0, "POTANSİYEL OLARAK UYGUN": 1, "UYGUN DEĞİL": 2}
+    order = CATEGORY_ORDER
     for item in matches["jobs"]:
         current = by_job.get(item["parent_job_id"])
         if current is None or order[item["category"]] < order[current["category"]]:

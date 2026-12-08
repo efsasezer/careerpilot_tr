@@ -480,7 +480,7 @@ def test_application_keeps_working_when_ocr_is_off_or_fails(monkeypatch):
         assert first["results"]["sbb"]["detail_failed"] == 1 and Source.calls == 1  # her taramada yeniden denenmez
         assert second["results"]["sbb"]["status"] in ("ok", "partial")
         item = build_matches(db, full=False)["jobs"][0]
-        assert item["category"] == POTANSIYEL and item["data_status"] == "listing_only"  # ilan kaybolmaz, tahmin yürütülmez
+        assert item["category"] == "DEĞERLENDİRİLEMEDİ" and item["data_status"] == "listing_only"  # ilan kaybolmaz, tahmin yürütülmez
         # Okunamayan PDF'ten tarih uydurulmaz; yalnızca kaynağın listesindeki başvuru tarihleri vardır.
         assert {event.kind for event in db.scalars(select(JobEvent)).all()} == {"application_start", "application_deadline"}
         failed = main.list_sources(db)[0]["failed_items"]

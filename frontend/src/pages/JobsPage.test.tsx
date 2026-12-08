@@ -11,7 +11,7 @@ function position(jobId: number, organization: string, category: MatchCategory, 
     city: null, quota: null, source_url: null, source_name: "SBB Kamu İlanları", also_listed: [], sources: [{ source_name: "SBB Kamu İlanları", source_url: null, primary: true, application: false, job_id: jobId }], announcement_date: null,
     application_start: null, application_deadline: "2099-01-10", days_left: 5, application_status: "Başvuru Açık", is_expired: false,
     employment_type: "", recruitment_method: "", education_requirement: "", qualification_codes: "", kpss_score_type: "P3",
-    kpss_min_score: 70, location_match: null, tracking: "", saved: false, applied: false, hidden: false, viewed: false, stage: "", category, system_category: category, verification: null, out_of_preference: false, ocr_confidence: null, data_status: "read", parse_status: "ok", parse_reasons: [], manual_links: [], review_required: false, cancellation_notice: "", basis: null, notes: "", first_seen: null,
+    kpss_min_score: 70, location_match: null, tracking: "", saved: false, applied: false, hidden: false, viewed: false, stage: "", category, system_category: category, verification: null, out_of_preference: false, ocr_confidence: null, data_status: "read", parse_status: "ok", parse_reasons: [], parse_notes: [], evaluation: "complete", manual_links: [], review_required: false, cancellation_notice: "", basis: null, notes: "", first_seen: null,
     match: {
       category, reason: "gerekçe", kind: "standard", data_quality: "full", met_conditions: [], failed_conditions: [], unknown_conditions: [],
       general_conditions: [], requirements: [{ name: "Eğitim", status: category === "UYGUN" ? "met" : "not_met", detail: `${organization} eğitim gerekçesi`, evidence: "" }],
@@ -66,6 +66,37 @@ describe("JobsPage", () => {
       expect(screen.queryByRole("status")).not.toBeInTheDocument();
     } finally {
       jobs.pop();
+    }
+  });
+
+  it("keeps unreadable listings in their own tab, badge, filter and count, apart from eligibility", async () => {
+    jobs.push(
+      position(20, "Okunamayan Kurum", "DEĞERLENDİRİLEMEDİ", { parse_status: "failed", evaluation: "incomplete", parse_reasons: ["Ek-1: 3 sayfanın 2 tanesinde metin yok (sayfa 2-3)"] }),
+      // Okunan bölümde kesin uyumsuzluk var: karar "Uygun değil", ama okuma rozeti yine görünür.
+      position(21, "Yarım Okunan Kurum", "UYGUN DEĞİL", { parse_status: "partial", evaluation: "incomplete" }),
+      position(22, "Doğrulanacak Kurum", "POTANSİYEL OLARAK UYGUN"),
+    );
+    try {
+      render(<MemoryRouter><JobsPage /></MemoryRouter>);
+      // Okunamayan ilan "Doğrulanmalı" sekmesine karışmaz.
+      await userEvent.click(screen.getByRole("tab", { name: /Doğrulanmalı/ }));
+      expect(screen.getByText("Doğrulanacak Kurum")).toBeInTheDocument();
+      expect(screen.queryByText("Okunamayan Kurum")).not.toBeInTheDocument();
+      // Kendi sekmesi ve sayısı var; ilan listeden kaybolmaz.
+      const tab = screen.getByRole("tab", { name: /Okunamadı/ });
+      expect(tab).toHaveTextContent("1");
+      await userEvent.click(tab);
+      expect(screen.getByText("Okunamayan Kurum")).toBeInTheDocument();
+      // Filtre ve sayı, uygunluk kararından bağımsızdır: iki ilan da okunamayan sayılır.
+      const filter = screen.getByRole("checkbox", { name: /Yalnızca okunamayanlar \(2\)/ });
+      await userEvent.click(screen.getByRole("tab", { name: /Uygun değil/ }));
+      expect(screen.getByText("Başka Kurum")).toBeInTheDocument();
+      await userEvent.click(filter);
+      expect(screen.queryByText("Başka Kurum")).not.toBeInTheDocument();
+      const card = screen.getByText("Yarım Okunan Kurum").closest("article") as HTMLElement;
+      expect(within(card).getByText(/OKUNAMADI – ELLE KONTROL ET/)).toBeInTheDocument();
+    } finally {
+      jobs.splice(-3, 3);
     }
   });
 

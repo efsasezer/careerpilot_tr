@@ -80,6 +80,7 @@ class ProfileUpdate(BaseModel):
     preferred_locations: str = Field(default="Türkiye geneli", max_length=500)
     accepts_shifts: bool | None = None
     yds_score: float | None = Field(default=None, ge=0, le=100)
+    language_state: str = Field(default="", pattern="^(|none|has)$")
     ales_score: float | None = Field(default=None, ge=0, le=100)
     ales_score_type: str = Field(default="", pattern="^(|sayisal|sozel|esit_agirlik)$")
     ales_year: int | None = Field(default=None, ge=2000, le=2100)
