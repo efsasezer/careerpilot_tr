@@ -360,6 +360,11 @@ def _mandatory_requirement_text(text: str) -> str:
     return "\n".join(selected)
 
 
+def _score_cell_types(value: str) -> str:
+    from .eligibility import _extract_kpss_types
+    return "/".join(_extract_kpss_types({"kpss_score_type": value}, []))[:50]
+
+
 def _table_positions_from_matrix(matrix: list[list[str]]) -> list[dict]:
     if len(matrix) < 2:
         return []
@@ -416,10 +421,7 @@ def _table_positions_from_matrix(matrix: list[list[str]]) -> list[dict]:
             "raw_cells": dict(zip(headers, cells)),
         }
         if score_idx is not None:
-            score_value = cells[score_idx].upper()
-            score_match = re.search(r"\bP\d{1,2}\b", score_value)
-            if score_match:
-                position["kpss_score_type"] = score_match.group(0)
+            position["kpss_score_type"] = _score_cell_types(cells[score_idx])
         if minimum_idx is not None:
             minimum = re.search(r"\d{2,3}(?:[.,]\d+)?", cells[minimum_idx])
             if minimum:
@@ -518,7 +520,6 @@ def _pdf_table_positions(page) -> tuple[list[dict], tuple[float, float, float, f
         )).extract_text() or "").strip()
         exam_text = cell_text_in_column(exam_idx)
         quota = re.search(r"\d+", quota_text)
-        score = re.search(r"\bP\d{1,2}\b", score_text.upper())
         minimum = re.search(r"\d{2,3}(?:[.,]\d+)?", minimum_text)
         exam_count = re.search(
             r"(\d+)\s*\([^)]{1,30}\)\s*kat",
@@ -529,7 +530,7 @@ def _pdf_table_positions(page) -> tuple[list[dict], tuple[float, float, float, f
             "position_title": _position_title(education),
             "education_requirement": education,
             "quota": quota.group(0) if quota else "",
-            "kpss_score_type": score.group(0) if score else "",
+            "kpss_score_type": _score_cell_types(score_text),
             "kpss_min_score": float(minimum.group(0).replace(",", ".")) if minimum else None,
             "city": city_text,
             "qualification_codes": ", ".join(sorted(set(
@@ -606,8 +607,6 @@ def _generic_rows(matrix: list[list[str]], mapping: dict[str, int], start: int, 
         if _generic_column_mapping([str(value or "") for value in row]):
             continue  # sayfa başında yinelenen başlık satırı
         requirement = re.sub(r"^(?:BÖLÜM|ÖĞRENİM|NİTELİK)\s+", "", requirement)
-        score_cell = cell(row, "kpss_type").upper().replace("KPSS", "").replace("-", "")
-        score_types = re.findall(r"P\s?(\d{1,3})\b", score_cell)
         minimum = re.search(r"\d{2,3}(?:[.,]\d+)?", cell(row, "minimum"))
         gender = cell(row, "gender")
         gender_norm = _normalize_header(gender)
@@ -620,7 +619,7 @@ def _generic_rows(matrix: list[list[str]], mapping: dict[str, int], start: int, 
             "position_title": (title or _position_title(requirement))[:250],
             "education_requirement": requirement,
             "quota": quota.group(0) if quota else "",
-            "kpss_score_type": "/".join(f"P{int(value)}" for value in score_types)[:50],
+            "kpss_score_type": _score_cell_types(cell(row, "kpss_type")),
             "kpss_min_score": float(minimum.group(0).replace(",", ".")) if minimum else None,
             "city": cell(row, "city"),
             "qualification_codes": ", ".join(sorted(set(re.findall(r"(?<!\d)[2-9]\d{3}(?!\d)", requirement)) - _YEARS)),

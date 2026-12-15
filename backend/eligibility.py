@@ -202,13 +202,17 @@ def _has_term(text, term):
 
 def _extract_codes(job, description):
     raw = set(re.findall(r"(?<!\d)(\d{4})(?!\d)", str(_job_value(job, "qualification_codes", "") or "")))
-    for line in description.splitlines():
+    for line in [str(_job_value(job, "education_requirement", "") or ""), *description.splitlines()]:
         if "nitelik kod" in normalize_text(line):
             raw.update(re.findall(r"(?<!\d)(\d{4})(?!\d)", line))
+        elif re.fullmatch(r"\s*(?:2001|3001|4001)\s*", line):
+            raw.add(line.strip())
+        elif "mezun" in normalize_text(line):
+            raw.update(code for code in re.findall(r"\(\s*(\d{4})\s*\)", line) if code in ANY_PROGRAM_CODES)
     return sorted(code for code in raw if not 1900 <= int(code) <= 2100)
 
 
-_KPSS_TYPE = re.compile(r"(?:kpss\s*-?\s*|(?<![a-z0-9]))p\s?-?(\d{1,3})(?!\d)")
+_KPSS_TYPE = re.compile(r"(?:kpss\s*-?\s*|(?<![a-z0-9]))p\s*-?\s*\(?\s*(\d{1,3})(?!\d)")
 
 
 def _extract_kpss_types(job, sentences):
@@ -565,6 +569,34 @@ def graduate_requirement(sentences, rank_text: str = "") -> tuple[int | None, st
     return found
 
 
+_CERT_PATH = re.compile(
+    r"\bmezun\w*\s+olmak\s+(?:veya|ya da)\s+(?=[^.;]{0,320}\bsertifika)"
+)
+
+
+def _education_paths(candidate, evidence, codes, title, position, position_specific):
+    """Diploma VEYA (asgari eğitim + sertifika). İkinci yol ilkini sınırlamaz."""
+    for item in evidence:
+        text = normalize_text(item)
+        split = _CERT_PATH.search(text)
+        if not split or _is_preference(text):
+            continue
+        direct = text[:split.start()] + "mezun olmak"
+        alternative = text[split.end():]
+        status, detail = _assess_education(candidate, [direct], codes, title, position, position_specific)
+        if status == "met":
+            return status, detail, ("informational", "Mezuniyet yolunu karşılıyorsunuz. Sertifika yalnızca alternatif yol için isteniyor.", item)
+        levels = _required_levels(alternative.split("mezun")[0])
+        level = degree_level(candidate.get("degree"))
+        if level is not None and levels and level < min(levels):
+            return status, detail, ("informational", "Sertifikalı yolun asgari öğrenim düzeyi karşılanmıyor.", item)
+        if candidate.get("certificate_state") == "none" and not candidate.get("certificates"):
+            return status, detail, ("informational", "Alternatif yol için gereken sertifika profilinizde yok.", item)
+        return "unknown", "Bölüm yoluyla uygunluk kesinleşmedi. Alternatif mezuniyet ve belge şartlarını kontrol edin.", (
+            "unknown", "Alternatif yolda belgenin türü ve düzenleyen kurum resmî metinden doğrulanmalı.", item)
+    return (*_assess_education(candidate, evidence, codes, title, position, position_specific), None)
+
+
 def _assess_education(candidate, evidence, codes, title="", position="", position_specific=False):
     """(status, açıklama) döndürür. status: met | not_met | unknown."""
     level = degree_level(candidate.get("degree", ""))
@@ -635,9 +667,34 @@ def _assess_education(candidate, evidence, codes, title="", position="", positio
         # Bölüm şartı okunamadı: uygunluğu engelleme, bilgi notu ver
         return ("met_unreadable", "Bölüm şartı okunamadı, ilandan kontrol et.")
 
+    # Geniş alan ifadeleri belirli program adlarıyla eşdeğer değildir.
+    # Örneğin "bilgisayar programcılığı" bu kurala girmez.
+    broad = re.search(
+        r"(?:fakulte\w*(?:\s*(?:/|veya|ve)\s*yuksekokul\w*)?|universite\w*|(?<!on )\blisans)\s+"
+        r"(?:bilgisayar|bilisim)(?:\s*(?:/|veya|ve)\s*(?:bilgisayar|bilisim))?\s+(?:bolum|alan)\w*", text)
+    if broad and level is not None and level >= 3 and any(
+        name in {"bilgisayar muhendisligi", "bilgisayar muhendisi", "bilgisayar bilimleri"} for name in names
+    ):
+        return "met", f"{department_label}, ilandaki genel bilgisayar/bilişim bölümü şartıyla eşleşiyor."
+    if re.search(r"\bilgili bolumunden mezun", text) and not any(_has_term(text, t) for t in FIELD_TERMS):
+        return "unknown", "İlanda yalnızca ilgili bölüm denmiş. Kabul edilen programları kurumdan doğrulayın."
+
     # 2. Adayın bölümü ilanda açıkça geçiyor mu?
+    if level is None and levels:
+        return "unknown", "İlan öğrenim düzeyi belirtiyor ancak profilinizde düzey eksik."
     if names and any(pattern.search(text) for pattern in _department_patterns(names)):
         return "met", f"İlanda kabul edilen bölümler arasında {department_label} açıkça yer alıyor."
+
+    # Bağımsız eğitim hücresi veya açık genel lisans şartı. Unvan,
+    # bilgisayar sertifikası ve diğer şartlar bölüm listesi değildir.
+    if level is not None and level >= 3 and (position_specific or len(evidence) == 1) and not graduate_level:
+        clause = normalize_text(evidence[0]).strip(" .,:;")
+        level_only = position_specific and clause == "lisans" and not re.search(r"bolum|program|fakulte|mezun", text)
+        if level_only or re.match(
+            r"^(?:\d+\s*[-.)]\s*)?(?:en az )?(?:herhangi bir )?lisans "
+            r"(?:(?:programindan|bolumunden) )?mezun(?:u)?(?: olmak| olmasi)?$", clause
+        ):
+            return "met", "Genel lisans şartını karşılıyorsunuz. Belirli bir bölüm aranmıyor."
 
     named = [
         term for term in FIELD_TERMS
@@ -678,7 +735,7 @@ def _assess_education(candidate, evidence, codes, title="", position="", positio
         levels and not named and not restricts_department and "fakulte" not in pos_text
         and re.search(
             # "En az ortaöğretim (lise) mezunu olmak": düzey adından sonra parantezli açıklama gelebilir.
-            r"(?:lisans|lise|ortaogretim|ilkogretim|ilkokul|ortaokul|yuksekogretim)\w*(?:\s*\([^)]{2,20}\))?(?: ve(?:ya)? dengi(?: okul)?)? (?:mezunu olmak|derecesine sahip olmak|duzeyinde (?:ogrenim|egitim))",
+            r"(?:lisans|lise|ortaogretim|ilkogretim|ilkokul|ortaokul|yuksekogretim)\w*(?:\s*\([^)]{2,20}\))?(?: ve(?:ya)? dengi(?: okul)?)? (?:mezunu(?: olmak| olmasi|$)|derecesine sahip olmak|duzeyinde (?:ogrenim|egitim))",
             pos_text,
         )
     )
@@ -788,7 +845,7 @@ def required_kpss_years(sentences) -> tuple[list[int], str]:
             continue
         if any(word in normalized for word in ("sayili", "resmi gazete", "yonetmelik")) and "puan" not in normalized:
             continue
-        match = _KPSS_YEAR.search(normalized)
+        match = _KPSS_YEAR.search(normalized) or re.search(r"\bkpss(?:\s*[-–]\s*|\s+)(20\d{2})\b(?!/)", normalized)
         if not match:
             continue
         years = sorted({int(year) for year in re.findall(r"20\d{2}", match.group(1)) if 2015 <= int(year) <= 2100})
@@ -947,38 +1004,45 @@ def classify_public_job(job, candidate):
             ))
         education_status = effective_edu_status
     else:
-        raw_edu_status, education_detail = _assess_education(candidate, education_evidence, codes, title, position, position_specific)
-        education_status = raw_edu_status
-        if not has_detail and education_status in ("met_unreadable", "met_no_requirement"):
-            education_status = raw_edu_status = "unknown"
+        education_status, education_detail, certificate_path = _education_paths(
+            candidate, education_evidence, codes, title, position, position_specific)
+        if certificate_path:
+            add("Alternatif belge", *certificate_path)
+        if education_status in ("met_unreadable", "met_no_requirement"):
+            education_status = "unknown"
+            education_detail = (
+                "Öğrenim şartı ilanın atıf yaptığı kılavuzda; kılavuz okunmadığı için değerlendirilemedi."
+                if guide_quote else "Öğrenim şartı okunamadı. Kadro şartlarını resmî ilandan doğrulayın."
+            )
+        if not has_detail and education_status == "unknown":
             education_detail = "İlanın ayrıntılı şartları henüz okunamadı; yalnızca liste bilgisi var."
-        elif guide_quote and education_status in ("met_unreadable", "met_no_requirement"):
-            education_status = raw_edu_status = "unknown"
-            education_detail = "Öğrenim şartı ilanın atıf yaptığı kılavuzda; kılavuz okunmadığı için değerlendirilemedi."
-        if education_status == "met_unreadable":
-            add("Eğitim", "met", "Bölüm şartı okunamadı, ilandan kontrol et.", education_quote)
-            add("Bölüm şartı notu", "informational", "Bölüm şartı okunamadı, ilandan kontrol et.", education_quote)
-            education_status = "met"
-        elif education_status == "met_no_requirement":
-            add("Eğitim", "met", "İlanda bölüm şartı aranmıyor; öğrenim düzeyiniz yeterli.", education_quote)
-            add("Bölüm şartı notu", "informational", "İlanda özel bir bölüm şartı aranmıyor.", education_quote)
-            education_status = "met"
-        else:
-            if not has_detail and education_status == "unknown":
-                education_detail = "İlanın ayrıntılı şartları henüz okunamadı; yalnızca liste bilgisi var."
-            add("Eğitim", education_status, education_detail, education_quote)
+        add("Eğitim", education_status, education_detail, education_quote)
 
     for code in codes:
         if code in ANY_PROGRAM_CODES:
             continue
         if code in UNVERIFIED_QUALIFICATION_CODES:
             add(f"Nitelik kodu {code}", "unknown", f"{code} nitelik kodunun güncel resmî tanımı kılavuzdan doğrulanmalıdır.")
-        elif education_status != "met":
+        elif education_status != "met" or any(c in ANY_PROGRAM_CODES for c in codes):
             add(f"Nitelik kodu {code}", "unknown", f"{code} nitelik kodunun tanımı kılavuzdan doğrulanmalıdır.")
 
     # ---- 2. KPSS ---------------------------------------------------------
     kpss_sentences = sentences + [(title, normalize_text(title))]
     kpss_types = _extract_kpss_types(job, kpss_sentences)
+    # "lisans mezunları KPSSP(3), ön lisans mezunları KPSSP(93)..."
+    # Birden çok düzey varsa en yüksek puanı değil, ilgili düzeyin türünü kullan.
+    if len(kpss_types) > 1:
+        by_level = {}
+        for _, sentence in sentences:
+            for label, number in re.findall(
+                r"\b(on\s*lisans|lisans|lise|ortaogretim)\s+(?:mezun\w*\s+)?(?:icin\s+)?"
+                r"(?:kpss\s*-?\s*)?p\s*\(?(\d{1,3})\b", sentence
+            ):
+                by_level.setdefault(degree_level(label), set()).add(f"P{int(number)}")
+        level = degree_level(candidate.get("degree"))
+        relevant = by_level.get(min(level, 3)) if level is not None else None
+        if len(by_level) > 1 and relevant and relevant.intersection(kpss_types):
+            kpss_types = [kind for kind in kpss_types if kind in relevant]
     minimum = _extract_kpss_minimum(job, kpss_sentences)
     scores = {str(key).upper(): float(value) for key, value in (candidate.get("kpss_scores") or {}).items()}
     candidate_kpss_type = str(candidate.get("kpss_score_type", "") or "").upper()
@@ -1037,19 +1101,6 @@ def classify_public_job(job, candidate):
     elif not academic and mentions_kpss:
         add("KPSS", "unknown", "İlanda KPSS şartı var ancak puan türü/taban puan metinden okunamadı; resmî ilandan doğrulanmalı.", kpss_quote)
 
-    # Bölüm şartı okunamayan ilan yalnızca KPSS şartı da doğrulanabiliyorsa UYGUN sayılabilir;
-    # ne eğitim ne KPSS doğrulanamadıysa (düzeltme/ihale/sınav duyurusu vb.) UYGUN verilmez.
-    if not academic and raw_edu_status == "met_unreadable" and kpss_status != "met":
-        edu_req = next((item for item in requirements if item["name"] == "Eğitim"), None)
-        if edu_req is not None:
-            if edu_req["detail"] in reasons:
-                reasons.remove(edu_req["detail"])
-            edu_req["status"] = "unknown"
-            edu_req["detail"] = "Bölüm şartı okunamadı ve doğrulanmış KPSS şartı bulunamadı; resmî ilandan kontrol edin."
-            unknowns.append(edu_req["detail"])
-        requirements[:] = [item for item in requirements if item["name"] != "Bölüm şartı notu"]
-        education_status = "unknown"
-
     # KPSS yılı: ilan belirli bir yılın sonucunu istiyorsa puan türünden bağımsız ayrı bir şarttır.
     if not academic and mentions_kpss:
         required_years, year_quote = required_kpss_years(sentences)
@@ -1096,7 +1147,7 @@ def classify_public_job(job, candidate):
     if has_detail and not academic:
         named = {item["name"] for item in requirements}
         for name, label in NOT_REQUIRED_LABELS:
-            if name not in named:
+            if name not in named and not (name == "Sertifika" and "Alternatif belge" in named):
                 requirements.append({"name": name, "status": "not_required", "detail": f"İlan metninde {label} aranmıyor.", "evidence": ""})
 
     general = [label for pattern, label in GENERAL_CONDITIONS if re.search(pattern, normalized_text)]
@@ -1247,7 +1298,7 @@ def certificate_requirements(mandatory, description="") -> list[dict]:
             continue
         if "bilgisayar" in normalized and "bilgisayar dersi" in normalized:
             continue  # "sertifika veya okulda bilgisayar dersi" seçeneği ayrıca değerlendirilir
-        if _EDUCATION_ALTERNATIVE.search(cleaned[:required.start()]):
+        if _CERT_PATH.search(normalized) or _EDUCATION_ALTERNATIVE.search(cleaned[:required.start()]):
             # "… dalından mezun olmak VEYA herhangi bir ortaöğretim kurumundan mezun olup … sertifikasına sahip olmak":
             # belge, alan mezunu olmayanlar için ikinci yoldur; tek başına zorunlu değildir (eğitim şartıyla değerlendirilir).
             continue
@@ -1336,7 +1387,17 @@ def _assess_other_requirements(candidate, description, mandatory, normalized_tex
 
     # ---- Yaş (başvuru tarihine göre) -------------------------------------
     age_limit, age_required, age_quote = None, False, ""
+    min_age = None
+    min_quote = ""
+    cutoff = None
     for sentence, normalized in mandatory:
+        lower = re.search(r"\b(\d{2})\s+yasini\s+(?:tamamlamis|doldurmus)\s+olmak", normalized)
+        if lower:
+            min_age, min_quote = int(lower.group(1)), sentence
+        birth_limit = re.search(r"\b1\s+ocak\s+(20\d{2}|19\d{2})\s+ve\s+sonrasi\s+dogumlu", normalized)
+        if birth_limit:
+            cutoff = date(int(birth_limit.group(1)), 1, 1)
+            age_required, age_quote = True, sentence
         match = re.search(
             r"(\d{2})\s*(?:\([^)]{0,20}\)\s*)?yas\w*\s+(?:gununu\s+)?(?:doldurmamis|bitirmemis|gun almamis|asmamis|gecmemis)",
             normalized,
@@ -1345,7 +1406,22 @@ def _assess_other_requirements(candidate, description, mandatory, normalized_tex
             age_limit, age_required, age_quote = int(match.group(1)), True, sentence
         elif "yas siniri" in normalized or "ust yas" in normalized:
             age_required, age_quote = True, age_quote or sentence
-    if age_required:
+    if min_age is not None:
+        age = candidate_age_on(candidate, reference_date)
+        # Genel reşitlik şartı ayrıca bir üst yaş sınırı değildir.
+        if age is not None and age < min_age:
+            add("Asgari yaş", "not_met", f"En az {min_age} yaş isteniyor. Başvuru tarihinde yaşınız {age}.", min_quote)
+    if cutoff:
+        birth = candidate.get("birth_date")
+        try:
+            born = date.fromisoformat(str(birth)[:10])
+        except ValueError:
+            born = None
+        state = "unknown" if not born else "met" if born >= cutoff else "not_met"
+        add("Yaş", state, f"{cutoff:%d.%m.%Y} ve sonrası doğumlu olmak gerekiyor. " + (
+            "Doğum tarihi eksik." if not born else "Şartı karşılıyorsunuz." if born >= cutoff else "Bu tarihten önce doğmuşsunuz."
+        ), age_quote)
+    elif age_required:
         age = candidate_age_on(candidate, reference_date)
         when = f"{reference_date:%d.%m.%Y} itibarıyla"
         if age is None:
@@ -1430,7 +1506,7 @@ def _assess_other_requirements(candidate, description, mandatory, normalized_tex
         any_of = block["any_of"]
         prefix = f"Yalnızca “{block['scope_label']}” niteliği için: " if scope else ""
         missing = [item for item in items if not any(name in normalize_text(item) or normalize_text(item) in name for name in owned)]
-        if state == "has" and (not missing or (any_of and len(missing) < len(items)) or (not items and any(name in block["normalized"] for name in owned))):
+        if state == "has" and ((items and not missing) or (any_of and len(missing) < len(items)) or (not items and any(name in block["normalized"] for name in owned))):
             add("Sertifika", "met", f"{prefix}Profildeki sertifika/belge ilanın istediğiyle eşleşiyor ({listed}).", block["quote"])
         elif state == "has":
             wanted = "; ".join(missing) if missing else listed
