@@ -30,6 +30,7 @@ from .models import (
     CandidateProfile, DocumentPosition, Job, JobDocument, JobDocumentScan, JobEvent, SourceListing,
     UserJobState, UserVerification, tracking_of,
 )
+from .position_sections import coded_blocks, common_lines, shared_for_position, table_notes, unresolved_scope
 from .sync import _role_words, organization_key
 
 # DEĞERLENDİRİLEMEDİ: ilan ya da eki okunamadığı için uygunluk kararı verilemedi (doğrulanmalı ile karıştırılmaz).
@@ -88,10 +89,37 @@ def _base_position(job: Job) -> dict:
     }
 
 
+def _coded_positions(job, base):
+    result = []
+    for code, header, name, own, shared in coded_blocks(base["description"]):
+        quota = re.search(r"\((\d+)\s*kişi\)", name, re.I)
+        title = f"{header} — {name}"
+        clauses = [(line, normalize_text(line)) for line in _sentences(reflow_text(own))]
+        education = "\n".join(line for line, norm in clauses if "mezun" in norm and "kpss" not in norm)
+        result.append({
+            **base,
+            "sub_id": f"{job.id}-code-{code}",
+            "title": f"{job.title} — {title}",
+            "position": title[:200],
+            "quota": quota[1] if quota else None,
+            "position_specific": True,
+            "education_requirement": education,
+            "qualification_codes": "",
+            "kpss_score_type": "/".join(_extract_kpss_types({}, clauses)),
+            "kpss_min_score": _extract_kpss_minimum({}, clauses),
+            "description": "\n".join(filter(None, (own, shared))),
+            "scope_uncertain": not own,
+            "segments": [
+                {"label": f"Kadroya özel şartlar: {header}", "text": own, "url": base["source_url"]},
+                {"label": "Genel şartlar", "text": shared, "url": base["source_url"]},
+            ],
+        })
+    return result
+
+
 def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by_document: dict) -> list[dict]:
     """Belgedeki kadro tablosu varsa her satırı ayrı pozisyon olarak döndürür."""
     base = _base_position(job)
-    shared_text = "\n".join(document.shared_requirements for document in documents if document.shared_requirements)
     rows = _repair_rows([
         (document, position)
         for document in documents
@@ -99,7 +127,7 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
     ])
     # Güvenlik: farklı unvanlı satırların hepsi aynı nitelik metnini taşıyorsa veya
     # satırların hiçbiri gerçek öğrenim/nitelik metni içermiyorsa (ör. il/birim dağılım matrisi)
-    # tablo yanlış ayrıştırılmıştır; ilan bütün metniyle değerlendirilir.
+    # önce metindeki kadro başlıkları denenir. Belirsiz özel şartlar ortak sayılmaz.
     requirement_texts = {normalize_text(row.education_requirement) for _, row in rows if row.education_requirement}
     titles = {normalize_text(row.position_title) for _, row in rows}
     # Aynı genel lisans koşulunun birçok satırda yinelenmesi tablo hatası değildir.
@@ -134,21 +162,36 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
         ]
         if extra:
             base["description"] = "\n".join(filter(None, (base["description"], *extra)))[:120_000]
-        narrative = _decompose_narrative_positions(job, base) or _decompose_group_blocks(job, base)
-        return narrative if narrative else [base]
+        narrative = (_coded_positions(job, base) or _decompose_narrative_positions(job, base)
+                     or _decompose_group_blocks(job, base))
+        if narrative:
+            return narrative
+        if base.get("table_unreliable") or unresolved_scope(base["description"]):
+            shared = shared_for_position(common_lines(base["description"].splitlines()), "")
+            base.update(scope_uncertain=True, scoped_description=shared, education_requirement="", qualification_codes="",
+                        kpss_score_type="", kpss_min_score=None)
+        return [base]
 
     # Birden çok satırda ilanın özetinden alınan ilk bölüm, kod veya taban
     # diğerlerine ait değildir. Ortak koşullar shared_text içinde değerlendirilir.
     single = len(rows) == 1
-    shared_clauses = [(line, normalize_text(line)) for line in _sentences(reflow_text(shared_text))]
-    common_types = "/".join(_extract_kpss_types({}, shared_clauses))
-    common_minimum = _extract_kpss_minimum({}, shared_clauses)
+    common = common_lines(base["description"].splitlines())
+    scoped_cache = {}
     # Aynı tablo iki ayrı ekte yer alıyorsa satırlar bir kez sayılır; aynı belgedeki
     # nitelikleri aynı iki kadro (ör. farklı dereceler) ise ayrı kadrolardır.
     result, seen = [], {}
     for document, row in rows:
         title = row.position_title or row.education_requirement or "Kadro satırı"
         conditions = row_conditions(row)
+        cache_key = (document.id, title)
+        if cache_key not in scoped_cache:
+            # Başka ekin tablo dışı metni bu tablonun genel şartı değildir.
+            outside, uncertain = table_notes(document.shared_requirements or "", document.extracted_text or "", title)
+            shared_text = shared_for_position("\n".join((common, outside)), title)
+            shared_clauses = [(line, normalize_text(line)) for line in _sentences(reflow_text(shared_text))]
+            scoped_cache[cache_key] = (shared_text, "/".join(_extract_kpss_types({}, shared_clauses)),
+                                       _extract_kpss_minimum({}, shared_clauses), uncertain)
+        shared_text, common_types, common_minimum, uncertain = scoped_cache[cache_key]
         key = normalize_text("|".join((
             title, row.education_requirement or "", row.quota or "", row.kpss_score_type or "",
             str(row.kpss_min_score), row.city or "", row.qualification_codes or "", conditions,
@@ -172,8 +215,9 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
             "qualification_codes": row.qualification_codes or (job.qualification_codes if single else "") or "",
             # Satırın kendi şartları + bütün pozisyonlar için ortak şartlar; diğer satırların
             # bölümleri bu pozisyona karışmasın diye ilanın tam metni eklenmez.
-            "description": "\n".join(filter(None, (shared_text, row.requirements_text, conditions))),
+            "description": "\n".join(filter(None, (row.requirements_text, conditions, shared_text))),
             "row_conditions": conditions,
+            "shared_uncertain": uncertain,
             "segments": [
                 {"label": f"Kadro tablosu, {row.row_index}. satır ({document.title or 'resmî ilan metni'})",
                  "text": "\n".join(filter(None, (row.requirements_text, conditions, row.education_requirement))), "url": document.document_url},
@@ -259,7 +303,7 @@ def _repair_rows(rows: list) -> list:
     return merged
 
 
-_SPECIAL_START = re.compile(r"^(?:[a-z]\)\s*)?(?:ozel sartlar|pozisyon\w*\s+iliskin\s+ozel\s+sartlar|aranan nitelik\w*)\s*:?$")
+_SPECIAL_START = re.compile(r"^(?:(?:[a-z]|\d+)[.)-]\s*)?(?:ozel sartlar|ilan edilen pozisyonlar ve aranan nitelikler|pozisyon\w*\s+iliskin\s+ozel\s+sartlar|aranan nitelik\w*)\s*:?$")
 _SPECIAL_END = re.compile(
     r"^(?:[c-z]\)\s*(?:basvuru|sinav|degerlendirme|itiraz|duyuru|sozlu)|ek\s*-\s*1(?:/[a-z])?\b|20\d{2}\s+yili\s+4/b)"
 )
@@ -375,7 +419,10 @@ def _decompose_narrative_positions(job: Job, base: dict) -> list[dict]:
     lines = text.splitlines()
     start_idx = next((i for i, line in enumerate(lines) if _SPECIAL_START.match(normalize_text(line).strip())), None)
     if start_idx is None:
-        return []
+        # Özel şartlar başlığı yoksa ayrı satırdaki en az iki unvanı ara.
+        if sum(bool(_SUB_POS.fullmatch(line.strip())) for line in lines) < 2:
+            return []
+        start_idx = -1
     end_idx = next(
         (i for i in range(start_idx + 1, len(lines)) if _SPECIAL_END.match(normalize_text(lines[i]).strip())),
         len(lines),
@@ -416,16 +463,20 @@ def _decompose_narrative_positions(job: Job, base: dict) -> list[dict]:
             if _SUB_POS.fullmatch(line + ":") and re.match(r"1\s*[-.)]", blocks[i + 1]):
                 blocks[i] += ":"
         expanded = _split_sub_positions("", blocks)
-        if any(not name or not re.search(r"mezun|ogrenim|kpss", normalize_text(" ".join(block)))
+        if any(not name or not re.search(r"mezun|ogrenim|kpss|sertifika|belgesine sahip", normalize_text(" ".join(block)))
                for name, _, block in expanded):
             return []
     else:
         for top_title, block_lines in top_blocks:
             expanded.extend(_split_sub_positions(top_title, block_lines))
+    # Takvim, sınav ve belge başlıkları unvan değildir.
+    if any(re.search(r"\b(?:sinav|basvuru|belgeler|sonuc|takvim|iletisim|duyuru)\w*\b",
+                     normalize_text(name)) for name, _, _ in expanded):
+        return []
     if len(expanded) < 2:
         return []
 
-    preamble = "\n".join(line.strip() for line in lines[:start_idx] if line.strip())
+    preamble = "\n".join(line.strip() for line in lines[:max(0, start_idx)] if line.strip())
     has_local_scores = any("kpss" in normalize_text(" ".join(block)) for _, _, block in expanded)
     results: list[dict] = []
     for index, (pos_title, group_shared, own_lines) in enumerate(expanded, 1):
@@ -439,6 +490,7 @@ def _decompose_narrative_positions(job: Job, base: dict) -> list[dict]:
         kpss_type = "/".join(own_types) or _infer_row_kpss_type(shared_type, pos_title, own_text)
         minimum = _extract_kpss_minimum({}, clauses)
         education = "\n".join(line for line, norm in clauses if "mezun" in norm and "kpss" not in norm)
+        shared = shared_for_position("\n".join((group_shared, general, preamble)), pos_title)
         results.append({
             **base,
             "sub_id": f"{job.id}-narrative-{index}",
@@ -448,7 +500,7 @@ def _decompose_narrative_positions(job: Job, base: dict) -> list[dict]:
             "education_requirement": education or own_text[:1000],
             "kpss_min_score": minimum if has_local_scores else base.get("kpss_min_score"),
             "qualification_codes": "",
-            "description": "\n".join(filter(None, (own_text, group_shared, general, preamble))),
+            "description": "\n".join(filter(None, (own_text, shared))),
             "position_specific": True,
             "segments": [
                 {"label": f"Kadroya özel şartlar: {pos_title}", "text": own_text},
@@ -479,7 +531,7 @@ def _decompose_group_blocks(job: Job, base: dict) -> list[dict]:
     """
     lines = (base.get("description") or "").splitlines()
     normalized = [normalize_text(line).strip() for line in lines]
-    starts = [index for index, line in enumerate(normalized) if _FIELD_LINE.match(line) and line.startswith("unvan")]
+    starts = [index for index, line in enumerate(normalized) if _FIELD_LINE.match(line)]
     if len(starts) < 2:
         return []
     blocks: list[tuple[int, int]] = []
@@ -517,6 +569,8 @@ def _decompose_group_blocks(job: Job, base: dict) -> list[dict]:
             if re.search(r"mezun|bolum|fakulte|yuksek\s*okul|ogrenim\s*(?:grubu|durumu|duzeyi)", normalize_text(line))
         ]
         kinds = _extract_kpss_types({}, [(own_text, own_norm)])
+        shared = shared_for_position(shared_text, raw_name)
+        clauses = [(line, normalize_text(line)) for line in _sentences(reflow_text(own_text))]
         # Blokta KPSS geçmiyorsa (ör. "Sınav Usulü: Uygulamalı + Sözlü Sınav") ilanın genel KPSS türü bu kadroya yüklenmez.
         results.append({
             **base,
@@ -525,14 +579,15 @@ def _decompose_group_blocks(job: Job, base: dict) -> list[dict]:
             "position": raw_name[:200],
             "quota": fields.get("quota") or base.get("quota"),
             "kpss_score_type": "/".join(kinds),
-            "kpss_min_score": base.get("kpss_min_score") if kinds else None,
+            "kpss_min_score": _extract_kpss_minimum({}, clauses),
+            "qualification_codes": "",
             "kpss_not_required": not kinds and "kpss" not in own_norm,
             "education_requirement": "\n".join(education_lines)[:1000] or own_text[:1000],
-            "description": "\n".join(filter(None, (own_text, shared_text))),
+            "description": "\n".join(filter(None, (own_text, shared))),
             "position_specific": True,
             "segments": [
                 {"label": f"Kadroya özel şartlar: {raw_name}", "text": own_text},
-                {"label": "İlanın ortak / genel şartları", "text": shared_text},
+                {"label": "İlanın ortak / genel şartları", "text": shared},
             ],
         })
     return results if len(results) >= 2 else []

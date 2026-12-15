@@ -859,7 +859,11 @@ def classify_public_job(job, candidate):
     title = str(_job_value(job, "title", "") or "")
     position = str(_job_value(job, "position", "") or "")
     description = str(_job_value(job, "description", "") or "")
+    description = _job_value(job, "scoped_description", description)
     position_specific = bool(_job_value(job, "position_specific", False))
+    if _job_value(job, "scope_uncertain", False):
+        # Başlıktaki meslekler veya ilan özeti belirsiz satırın şartı değildir.
+        title = position = ""
     codes = _extract_codes(job, description)
     education_evidence = _education_evidence(job, description, position_specific)
     flowed = reflow_text(description)
@@ -921,7 +925,7 @@ def classify_public_job(job, candidate):
         if best is not None and any(probe in best[1] for probe in probes):
             return best[0], best[2]
         if any(probe in whole_norm for probe in probes):
-            return ("İlan metni (kadro ayrımı yapılamadı; şart bütün ilan için geçerli sayıldı)" if not position_specific else "İlan metni"), ""
+            return "İlan metni", ""
         return "", ""
 
     def add(name, status, detail, evidence=""):
@@ -961,6 +965,13 @@ def classify_public_job(job, candidate):
         r"\b(?:yeminli\s+mali\s+musavirlik|serbest\s+muhasebeci\s+mali\s+musavirlik)\s+sinav",
         head_norm,
     )) and "kpss" not in normalized_text
+
+    if _job_value(job, "scope_uncertain", False):
+        has_detail = True
+        add("Kadro ayrımı", "unknown", "Özel koşullar kadrolarla güvenle eşleştirilemedi. Yalnızca açık ortak şartlar değerlendirildi. Resmî ilanı kontrol edin.")
+
+    if _job_value(job, "shared_uncertain", False):
+        add("Kadro ayrımı", "unknown", "Tablo dışındaki bazı koşulların bu kadroya ait olduğu doğrulanamadı. İlanın özel şartlarını kontrol edin.")
 
     # ---- 0. Özel statü ve ilan türü kontrolleri ----------------------------
     if is_correction_notice:
@@ -1144,7 +1155,7 @@ def classify_public_job(job, candidate):
 
     # İlan metni okunduysa, aranmayan yaygın şartlar "aranmıyor" olarak ayrıca gösterilir
     # (okunamayan bilgiyle karıştırılmaması için).
-    if has_detail and not academic:
+    if has_detail and not academic and not (_job_value(job, "scope_uncertain", False) or _job_value(job, "shared_uncertain", False)):
         named = {item["name"] for item in requirements}
         for name, label in NOT_REQUIRED_LABELS:
             if name not in named and not (name == "Sertifika" and "Alternatif belge" in named):
@@ -1457,7 +1468,7 @@ def _assess_other_requirements(candidate, description, mandatory, normalized_tex
             add("Deneyim", "met", f"{float(have):g} yıllık deneyiminiz ilanın şartını karşılıyor.", experience_quote)
 
     # ---- Sürücü belgesi --------------------------------------------------
-    license_quote = first(lambda n: re.search(r"surucu belgesi|ehliyet", n) and re.search(r"zorunlu|sahip olmak|aranir|gereklidir", n))
+    license_quote = first(lambda n: re.search(r"surucu belge|ehliyet", n) and re.search(r"zorunlu|sahibi olmak|sahip olmak|aranir|gereklidir", n))
     if license_quote:
         have = candidate.get("driver_license")
         if have is None:
@@ -1552,6 +1563,8 @@ def _assess_other_requirements(candidate, description, mandatory, normalized_tex
         )
     gender_quote = ""
     if not gender_match and position_specific:
+        gender_match = re.search(r"\(\s*(erkek|kadin)\s*\)", position_norm)
+    if not gender_match and position_specific:
         for sentence, normalized in mandatory:
             found = re.match(r"^[\d\-.)\s]*(erkek|kadin)\s+(?:aday\s+)?olmak\b", normalized)
             if found:
@@ -1595,7 +1608,10 @@ def _assess_other_requirements(candidate, description, mandatory, normalized_tex
                 "İlanda boy/kilo şartı var, başvurmadan önce kontrol et.",
                 body_quote)
 
-    # ---- Vardiya ---------------------------------------------------------
+    # ---- Öğrencilik ve vardiya -------------------------------------------
+    student = first(lambda n: re.search(r"aktif (?:orgun egitim )?ogrenci\w* (?:olarak kaydi )?(?:olmamak|bulunmamak)", n))
+    if student:
+        add("Öğrencilik", "unknown", "Aktif öğrencilik kısıtı var. Mezuniyet bilgisi güncel öğrencilik durumunu doğrulamıyor.", student)
     shift_quote = first(lambda n: "vardiya" in n)
     if shift_quote:
         shifts = candidate.get("accepts_shifts")
