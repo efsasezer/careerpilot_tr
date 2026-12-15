@@ -15,6 +15,11 @@ from sqlalchemy.orm import Session
 
 from .documents import describe_parse_report
 from .eligibility import (
+    ANY_PROGRAM_CODES,
+    _extract_kpss_types,
+    _extract_kpss_minimum,
+    _sentences,
+    reflow_text,
     build_candidate_profile,
     classify_public_job,
     detect_application_status,
@@ -97,10 +102,18 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
     # tablo yanlış ayrıştırılmıştır; ilan bütün metniyle değerlendirilir.
     requirement_texts = {normalize_text(row.education_requirement) for _, row in rows if row.education_requirement}
     titles = {normalize_text(row.position_title) for _, row in rows}
-    if len(rows) >= 3 and len(requirement_texts) == 1 and len(titles) > 1:
+    # Aynı genel lisans koşulunun birçok satırda yinelenmesi tablo hatası değildir.
+    all_general = bool(rows) and all(
+        (row.education_requirement or "").strip() in ANY_PROGRAM_CODES
+        or set(re.findall(r"\b\d{4}\b", row.qualification_codes or "")) & ANY_PROGRAM_CODES.keys()
+        or re.fullmatch(r"(?:herhangi bir )?lisans(?: (?:programindan|bolumunden))? mezun(?:u)?(?: olmak)?[.,]?",
+                        normalize_text(row.education_requirement).strip())
+        for _, row in rows
+    )
+    if not all_general and len(rows) >= 3 and len(requirement_texts) == 1 and len(titles) > 1:
         rows = []
         base["table_unreliable"] = True
-    elif len(rows) >= 5:
+    elif not all_general and len(rows) >= 5:
         real_edu = [
             row.education_requirement for _, row in rows
             if row.education_requirement and len(row.education_requirement.strip()) >= 8
@@ -124,6 +137,12 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
         narrative = _decompose_narrative_positions(job, base) or _decompose_group_blocks(job, base)
         return narrative if narrative else [base]
 
+    # Birden çok satırda ilanın özetinden alınan ilk bölüm, kod veya taban
+    # diğerlerine ait değildir. Ortak koşullar shared_text içinde değerlendirilir.
+    single = len(rows) == 1
+    shared_clauses = [(line, normalize_text(line)) for line in _sentences(reflow_text(shared_text))]
+    common_types = "/".join(_extract_kpss_types({}, shared_clauses))
+    common_minimum = _extract_kpss_minimum({}, shared_clauses)
     # Aynı tablo iki ayrı ekte yer alıyorsa satırlar bir kez sayılır; aynı belgedeki
     # nitelikleri aynı iki kadro (ör. farklı dereceler) ise ayrı kadrolardır.
     result, seen = [], {}
@@ -131,7 +150,8 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
         title = row.position_title or row.education_requirement or "Kadro satırı"
         conditions = row_conditions(row)
         key = normalize_text("|".join((
-            title, row.education_requirement, row.quota, row.kpss_score_type, str(row.kpss_min_score), row.city,
+            title, row.education_requirement or "", row.quota or "", row.kpss_score_type or "",
+            str(row.kpss_min_score), row.city or "", row.qualification_codes or "", conditions,
         )))
         if seen.setdefault(key, document.id) != document.id:
             continue
@@ -144,12 +164,12 @@ def decompose_job_positions(job: Job, documents: list[JobDocument], positions_by
             "city": row.city or job.city or None,
             # "Lisans için P3, ön lisans için P93" diyen ilanda satırın düzeyi puan türünü belirler.
             "kpss_score_type": _infer_row_kpss_type(
-                row.kpss_score_type or job.kpss_score_type or "", title,
+                row.kpss_score_type or common_types or (job.kpss_score_type if single else "") or "", title,
                 " ".join(filter(None, (row.education_requirement, row.requirements_text))),
             ),
-            "kpss_min_score": row.kpss_min_score if row.kpss_min_score is not None else job.kpss_min_score,
-            "education_requirement": row.education_requirement or job.education_requirement or "",
-            "qualification_codes": row.qualification_codes or job.qualification_codes or "",
+            "kpss_min_score": row.kpss_min_score if row.kpss_min_score is not None else (job.kpss_min_score if single else common_minimum),
+            "education_requirement": row.education_requirement or (job.education_requirement if single else "") or "",
+            "qualification_codes": row.qualification_codes or (job.qualification_codes if single else "") or "",
             # Satırın kendi şartları + bütün pozisyonlar için ortak şartlar; diğer satırların
             # bölümleri bu pozisyona karışmasın diye ilanın tam metni eklenmez.
             "description": "\n".join(filter(None, (shared_text, row.requirements_text, conditions))),
@@ -296,6 +316,8 @@ def _infer_row_kpss_type(base_kpss: str, title: str, own_text: str) -> str:
     norm = normalize_text(f"{title} {own_text}")
     title_norm = re.sub(r"\b(?:on\s*lisans|yuksek\s*lisans)\b", "", normalize_text(title))
     norm_no_on = re.sub(r"\b(?:on\s*lisans|yuksek\s*lisans)\b", "", norm)
+    if re.search(r"\blisans\b", norm_no_on) and re.search(r"\bon\s*lisans\b", norm):
+        return base_kpss
     if any(w in norm for w in ("on lisans", "onlisans", "meslek yuksek", "iki yillik")) and not re.search(r"\blisans\b", title_norm):
         if "P93" in available:
             return "P93"
@@ -359,6 +381,16 @@ def _decompose_narrative_positions(job: Job, base: dict) -> list[dict]:
         len(lines),
     )
     special_lines = lines[start_idx + 1:end_idx]
+    # Ortak şartlar, özel şartların ardından da gelebilir. Son kadroya bağlama.
+    general = ""
+    boundary = next((i for i, line in enumerate(special_lines)
+                     if re.fullmatch(r"(?:genel|ortak) sartlar\s*:?", normalize_text(line.strip()))), None)
+    if boundary is not None:
+        tail = special_lines[boundary + 1:]
+        stop = next((i for i, line in enumerate(tail)
+                     if re.match(r"^\s*(?:[IVX]+|[A-ZÇĞİÖŞÜ])[.)-]\s*\w", line)), len(tail))
+        general = "\n".join(tail[:stop])
+        special_lines = special_lines[:boundary]
     top_blocks: list[tuple[str, list[str]]] = []
     cur_title: str | None = None
     cur_lines: list[str] = []
@@ -375,36 +407,57 @@ def _decompose_narrative_positions(job: Job, base: dict) -> list[dict]:
     if cur_title is not None:
         top_blocks.append((cur_title, cur_lines))
 
-    if len(top_blocks) < 3:
+    expanded = []
+    if not top_blocks:
+        # HTML'de başlığın sonundaki iki nokta düşebilir. Takip eden
+        # numaralı ilk madde ikinci bir başlık işaretidir.
+        blocks = [line.strip() for line in special_lines if line.strip()]
+        for i, line in enumerate(blocks[:-1]):
+            if _SUB_POS.fullmatch(line + ":") and re.match(r"1\s*[-.)]", blocks[i + 1]):
+                blocks[i] += ":"
+        expanded = _split_sub_positions("", blocks)
+        if any(not name or not re.search(r"mezun|ogrenim|kpss", normalize_text(" ".join(block)))
+               for name, _, block in expanded):
+            return []
+    else:
+        for top_title, block_lines in top_blocks:
+            expanded.extend(_split_sub_positions(top_title, block_lines))
+    if len(expanded) < 2:
         return []
 
     preamble = "\n".join(line.strip() for line in lines[:start_idx] if line.strip())
-    expanded: list[tuple[str, str, list[str]]] = []
-    for top_title, block_lines in top_blocks:
-        expanded.extend(_split_sub_positions(top_title, block_lines))
-
+    has_local_scores = any("kpss" in normalize_text(" ".join(block)) for _, _, block in expanded)
     results: list[dict] = []
     for index, (pos_title, group_shared, own_lines) in enumerate(expanded, 1):
         own_text = "\n".join(own_lines).strip()
         if not own_text:
             continue
-        kpss_type = _infer_row_kpss_type(base.get("kpss_score_type", ""), pos_title, own_text)
+        clauses = [(line, normalize_text(line)) for line in _sentences(reflow_text(own_text))]
+        own_types = _extract_kpss_types({}, clauses)
+        # İlan özetindeki ilk puan türü/taban diğer kadrolardan birine ait olabilir.
+        shared_type = "" if has_local_scores else base.get("kpss_score_type", "")
+        kpss_type = "/".join(own_types) or _infer_row_kpss_type(shared_type, pos_title, own_text)
+        minimum = _extract_kpss_minimum({}, clauses)
+        education = "\n".join(line for line, norm in clauses if "mezun" in norm and "kpss" not in norm)
         results.append({
             **base,
             "sub_id": f"{job.id}-narrative-{index}",
             "title": f"{job.title} — {pos_title}",
             "position": pos_title[:200],
             "kpss_score_type": kpss_type,
-            "education_requirement": own_text[:1000],
-            "description": "\n".join(filter(None, (preamble, group_shared, own_text))),
+            "education_requirement": education or own_text[:1000],
+            "kpss_min_score": minimum if has_local_scores else base.get("kpss_min_score"),
+            "qualification_codes": "",
+            "description": "\n".join(filter(None, (own_text, group_shared, general, preamble))),
             "position_specific": True,
             "segments": [
                 {"label": f"Kadroya özel şartlar: {pos_title}", "text": own_text},
+                {"label": "Genel şartlar", "text": general},
                 {"label": "Unvan grubunun ortak şartları", "text": group_shared},
                 {"label": "İlanın genel şartları (özel şartlardan önceki bölüm)", "text": preamble},
             ],
         })
-    return results if len(results) >= 3 else []
+    return results if len(results) >= 2 else []
 
 
 _GROUP_LINE = re.compile(r"^\s*\d{1,2}\s*[.)]?\s*grup\s*:?\s*$")
@@ -463,7 +516,7 @@ def _decompose_group_blocks(job: Job, base: dict) -> list[dict]:
             line for line in own_lines
             if re.search(r"mezun|bolum|fakulte|yuksek\s*okul|ogrenim\s*(?:grubu|durumu|duzeyi)", normalize_text(line))
         ]
-        kinds = sorted(set(f"P{int(number)}" for number in re.findall(r"(?:kpss\s*-?\s*)p\s?-?(\d{1,3})(?!\d)", own_norm)))
+        kinds = _extract_kpss_types({}, [(own_text, own_norm)])
         # Blokta KPSS geçmiyorsa (ör. "Sınav Usulü: Uygulamalı + Sözlü Sınav") ilanın genel KPSS türü bu kadroya yüklenmez.
         results.append({
             **base,
